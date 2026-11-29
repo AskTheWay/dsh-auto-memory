@@ -10,7 +10,7 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
-  MemoryStore, INDEX_FILENAME, isStale, mergeLifecycleMeta, normalizeName, parseMemory, projectKey, serializeMemory, renderIndexBody,
+  MemoryStore, INDEX_FILENAME, isStale, mergeLifecycleMeta, normalizeName, parseMemory, projectKey, legacyProjectKey, isProjectKey, serializeMemory, renderIndexBody,
   redactSecrets, stripMemoryTags, memoryScore, descriptionSimilarity, contentFingerprint,
 } from '../src/store.ts'
 import type { MemoryRecord } from '../src/types.ts'
@@ -30,21 +30,62 @@ afterEach(async () => {
 })
 
 describe('projectKey', () => {
-  it('Windows 路径转成官方 slug 形式', () => {
-    expect(projectKey('D:\\work\\proj')).toBe('--D-work-proj--')
+  it('兼容同一个 Windows 路径的驱动器、分隔符和尾部分隔符写法', () => {
+    expect(projectKey('D:\\work\\proj')).toBe(projectKey('d:/work/proj/'))
+    expect(projectKey('D:\\work\\proj')).not.toBe(projectKey('D:\\work\\Proj'))
   })
-  it('POSIX 路径同样折叠分隔符', () => {
-    expect(projectKey('/home/u/a')).toBe('--home-u-a--')
+  it('POSIX 路径保留目录层级与大小写', () => {
+    expect(projectKey('/home/u/repo-docs')).not.toBe(projectKey('/home/u/repo/docs'))
+    expect(projectKey('/home/u/a')).not.toBe(projectKey('/home/u/A'))
   })
-  it('连续分隔符合并为一个连字符', () => {
-    expect(projectKey('a//b')).toBe('--a-b--')
+  it('相同路径的冗余分隔符和点段消除', () => {
+    expect(projectKey('/a//b/../b')).toBe(projectKey('/a/b'))
   })
-  it('非安全字符转 ~HEX 转义', () => {
-    expect(projectKey('a b')).toBe(`--a~0020b--`)
+  it('长路径全量参与哈希，旧目录使用独立命名空间', () => {
+    const common = '/dir'.repeat(70)
+    expect(projectKey(common + '/a')).not.toBe(projectKey(common + '/b'))
+    expect(legacyProjectKey(common + '/a')).toBe(legacyProjectKey(common + '/b'))
+    expect(legacyProjectKey('a b')).toBe('--a~0020b--')
+    expect(isProjectKey(legacyProjectKey('a b'))).toBe(false)
+    expect(isProjectKey(projectKey(common + '/a'))).toBe(true)
   })
   it('空路径抛错', () => {
     expect(() => projectKey('')).toThrow()
   })
+})
+
+it('旧混合计数保留历史口径，显式读取单独计数并恢复超龄记录的索引', async () => {
+  const now = Date.now()
+  const agingStore = new MemoryStore(root, { staleAfterDays: 1 })
+  const dir = agingStore.dir('project', CWD)
+  await fsp.mkdir(dir, { recursive: true })
+  const file = join(dir, 'historical.md')
+  await fsp.writeFile(file, `---\nname: historical\ndescription: old memory\ntype: project\nupdated: ${now - 2 * 86_400_000}\nreads: 10\nlastRead: ${now}\n---\nold body\n`)
+  const old = (await agingStore.read('historical', 'project', CWD))!
+  expect(old).toMatchObject({ legacyReads: 10, legacyLastReadMs: now })
+  expect(old.reads).toBeUndefined()
+  expect(memoryScore(old, now)).toBeLessThan(6)
+  await agingStore.refreshIndex('project', CWD)
+  expect(agingStore.readIndexSync('project', CWD)).toBeNull()
+  await agingStore.touch('historical', 'project', CWD)
+  expect((await agingStore.read('historical', 'project', CWD))).toMatchObject({ reads: 1, legacyReads: 10, legacyLastReadMs: now })
+  expect(agingStore.readIndexSync('project', CWD)).toContain('old memory')
+})
+
+it('旧碰撞路径现在各自读取、写入和生成索引，并保留用户级共享', async () => {
+  const flat = 'D:/work/repo-docs'
+  const nested = 'D:/work/repo/docs'
+  expect(legacyProjectKey(flat)).toBe(legacyProjectKey(nested))
+  await store.write({ name: 'rule', description: 'flat project only', type: 'project', body: 'different flat body' }, 'project', flat)
+  await store.write({ name: 'rule', description: 'nested project only', type: 'project', body: 'different nested body' }, 'project', nested)
+  await store.write({ name: 'shared', description: 'user rule', type: 'user', body: 'shared preference' }, 'user')
+  expect((await store.read('rule', 'project', flat))?.body).toBe('different flat body')
+  expect((await store.read('rule', 'project', nested))?.body).toBe('different nested body')
+  expect(store.readIndexSync('project', flat)).toContain('flat project only')
+  expect(store.readIndexSync('project', flat)).not.toContain('nested project only')
+  expect(store.readIndexSync('project', nested)).toContain('nested project only')
+  expect((await store.findIn('shared', ['project', 'user'], flat))?.scope).toBe('user')
+  expect((await store.findIn('shared', ['project', 'user'], nested))?.scope).toBe('user')
 })
 
 describe('normalizeName', () => {

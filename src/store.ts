@@ -17,9 +17,11 @@
 
 import { promises as fsp, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { writeFileAtomic, withFileLock } from '@deepseek-ai/dsh-atomic-write'
+import { isMemoryTimestamp } from './memory-history.ts'
+import { availableForRecall, parseProcedure } from './procedure.ts'
 import type { MemoryEvidence, MemoryOrigin, MemoryRecord, MemoryScope, MemoryStatus, MemoryType } from './types.ts'
 import { USER_SCOPE_DIR } from './types.ts'
 
@@ -38,7 +40,7 @@ const RESERVED_NAMES = new Set(['memory'])
  * 去前导 `-`,空串用 `root`,限长 251,整体包成 `--<slug>--`。
  * 与 $DSH_HOME/sessions 的目录命名一致(如 `--D-a-b--`)。
  */
-export function projectKey(cwd: string): string {
+export function legacyProjectKey(cwd: string): string {
   if (cwd.length === 0) throw new Error('cannot encode an empty project path')
   let readable = ''
   let separatorRun = false
@@ -58,6 +60,41 @@ export function projectKey(cwd: string): string {
   }
   const slug = readable.replace(/^-+/, '') || 'root'
   return `--${slug.slice(0, 251)}--`
+}
+
+/** Hash the whole normalized path. The '~p2~' marker cannot appear in a legacy key. */
+export function projectKey(cwd: string): string {
+  if (cwd.length === 0) throw new Error('cannot encode an empty project path')
+  const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(cwd) || (process.platform === 'win32' && cwd.startsWith('//'))
+  // Preserve component case, including on case-sensitive Windows directories.
+  const path = windows
+    ? win32.normalize(cwd).replace(/^[a-z]:/i, drive => drive.toLowerCase()).replace(/\\+$/, '')
+    : posix.normalize(cwd).replace(/\/+$/, '') || '/'
+  const hint = legacyProjectKey(path).slice(2, -2).slice(-64)
+  const hash = createHash('sha256').update(`${windows ? 'windows' : 'posix'}\0${path}`).digest('hex')
+  return `--${hint}~p2~${hash}--`
+}
+
+export function isProjectKey(slug: string): boolean {
+  return /^--[a-z0-9._~\-]{1,64}~p2~[a-f0-9]{64}--$/i.test(slug)
+}
+
+const PROJECT_INFO_FILE = '.auto-memory-project.json'
+
+export async function readProjectCwd(root: string, slug: string): Promise<string | undefined> {
+  if (!isProjectKey(slug)) return undefined
+  try {
+    const file = join(root, slug, PROJECT_INFO_FILE)
+    if (!(await fsp.lstat(file)).isFile()) return undefined
+    const info = JSON.parse(await fsp.readFile(file, 'utf8')) as { cwd?: unknown }
+    return typeof info.cwd === 'string' && info.cwd.length > 0 && projectKey(info.cwd) === slug ? info.cwd : undefined
+  } catch { return undefined }
+}
+
+async function saveProjectCwd(dir: string, cwd: string): Promise<void> {
+  const file = join(dir, PROJECT_INFO_FILE)
+  if (await fsp.lstat(file).then(() => true, () => false)) return
+  await writeFileAtomic(file, JSON.stringify({ cwd }) + '\n', { mode: 0o600, dirMode: 0o700 })
 }
 
 /**
@@ -179,13 +216,17 @@ export function parseMemory(raw: string, scope: MemoryScope): MemoryRecord | nul
   try {
     const fm = parseFrontmatter(raw)
     if (!fm) return null
-    const { name, description, type, title, created, updated, lastRead, reads, pinned, importance, disabled, origin, status, evidence, supersededBy, supersedes, validUntil, keywords } = fm.data
+    const { name, description, type, title, created, updated, lastRead, reads, legacyReads, legacyLastRead, pinned, importance, disabled, origin, status, evidence, supersededBy, supersedes, validFrom, validUntil, keywords, procedure } = fm.data
     if (typeof name !== 'string' || typeof description !== 'string' || description.trim().length === 0) return null
     const parsedType = type === undefined ? 'reference' : asMemoryType(String(type))
     const asMs = (value: unknown): number | undefined =>
       typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
     const asCount = (value: unknown): number | undefined =>
       typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+    const historyCount = asCount(legacyReads)
+    const splitUsage = historyCount !== undefined
+    const oldReads = splitUsage ? historyCount : asCount(reads)
+    const oldLastRead = asMs(splitUsage ? legacyLastRead : lastRead)
     const asImportance = (value: unknown): number | undefined =>
       typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 10 ? value : undefined
     const parsedOrigin = parseOrigin(origin)
@@ -214,6 +255,7 @@ export function parseMemory(raw: string, scope: MemoryScope): MemoryRecord | nul
       description: description.trim(),
       type: parsedType,
       body: fm.body.trim(),
+      ...(procedure === true ? { procedure: true } : {}),
       scope,
       ...(pinned === true ? { pinned: true } : {}),
       ...(disabled === true ? { disabled: true } : {}),
@@ -222,13 +264,16 @@ export function parseMemory(raw: string, scope: MemoryScope): MemoryRecord | nul
       ...(parsedEvidence !== undefined ? { evidence: parsedEvidence } : {}),
       ...(asLineage(supersededBy) !== undefined ? { supersededBy: asLineage(supersededBy)! } : {}),
       ...(asLineage(supersedes) !== undefined ? { supersedes: asLineage(supersedes)! } : {}),
+      ...(isMemoryTimestamp(validFrom) ? { validFrom } : {}),
       ...(asMs(validUntil) !== undefined ? { validUntil: asMs(validUntil)! } : {}),
       ...(parsedKeywords !== undefined && parsedKeywords.length > 0 ? { keywords: parsedKeywords } : {}),
       ...(parsedOrigin !== undefined ? { origin: parsedOrigin } : {}),
       createdMs: asMs(created),
       updatedMs: asMs(updated),
-      lastReadMs: asMs(lastRead),
-      reads: asCount(reads),
+      lastReadMs: splitUsage ? asMs(lastRead) : undefined,
+      reads: splitUsage ? asCount(reads) : undefined,
+      ...(oldReads !== undefined ? { legacyReads: oldReads } : {}),
+      ...(oldLastRead !== undefined ? { legacyLastReadMs: oldLastRead } : {}),
     }
   } catch {
     return null // 坏 name/type 等统一跳过,与契约一致
@@ -242,6 +287,7 @@ export function serializeMemory(record: Omit<MemoryRecord, 'scope'>): string {
     ...(record.title !== undefined ? { title: record.title } : {}),
     description: record.description,
     type: record.type,
+    ...(record.procedure === true ? { procedure: true } : {}),
     ...(record.pinned === true ? { pinned: true } : {}),
     ...(record.disabled === true ? { disabled: true } : {}),
     ...(record.importance !== undefined ? { importance: record.importance } : {}),
@@ -251,6 +297,7 @@ export function serializeMemory(record: Omit<MemoryRecord, 'scope'>): string {
     // #19 演化谱系(扁平两个 string;与 status 同款条件落盘)
     ...(record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),
     ...(record.supersedes !== undefined ? { supersedes: record.supersedes } : {}),
+    ...(isMemoryTimestamp(record.validFrom) ? { validFrom: record.validFrom } : {}),
     // 有效期(1.6.0):条件落盘,缺省 = 永久
     ...(record.validUntil !== undefined && record.validUntil > 0 ? { validUntil: record.validUntil } : {}),
     // 检索关键词(1.7.0):条件落盘
@@ -269,6 +316,9 @@ export function serializeMemory(record: Omit<MemoryRecord, 'scope'>): string {
     ...(record.updatedMs !== undefined ? { updated: record.updatedMs } : {}),
     ...(record.lastReadMs !== undefined ? { lastRead: record.lastReadMs } : {}),
     ...(record.reads !== undefined ? { reads: record.reads } : {}),
+    ...(record.legacyReads !== undefined || record.reads !== undefined || record.lastReadMs !== undefined || record.legacyLastReadMs !== undefined
+      ? { legacyReads: record.legacyReads ?? 0 } : {}),
+    ...(record.legacyLastReadMs !== undefined ? { legacyLastRead: record.legacyLastReadMs } : {}),
   }).trimEnd()
   return `---\n${frontmatter}\n---\n\n${record.body.trim()}\n`
 }
@@ -283,6 +333,8 @@ export function mergeLifecycleMeta(existing: MemoryRecord | null, now: number): 
     updatedMs: now,
     ...(existing?.lastReadMs !== undefined ? { lastReadMs: existing.lastReadMs } : {}),
     ...(existing?.reads !== undefined ? { reads: existing.reads } : {}),
+    ...(existing?.legacyReads !== undefined ? { legacyReads: existing.legacyReads } : {}),
+    ...(existing?.legacyLastReadMs !== undefined ? { legacyLastReadMs: existing.legacyLastReadMs } : {}),
   }
 }
 
@@ -292,6 +344,8 @@ export interface LifecycleMeta {
   updatedMs: number
   lastReadMs?: number
   reads?: number
+  legacyReads?: number
+  legacyLastReadMs?: number
 }
 
 /**
@@ -305,12 +359,7 @@ export function renderIndexBody(records: MemoryRecord[]): string {
   // 可信状态过滤(1.0.0):disputed(争议)与 superseded(被取代)不注入——
   // 与 disabled 同款"隐藏不删除"语义,文件保留、面板可见、可恢复;
   // candidate 照常注入(固化产物零行为破坏,验证引导交给体检榜)
-  const visible = records.filter(record =>
-    record.disabled !== true
-    && record.status !== 'disputed'
-    && record.status !== 'superseded'
-    // 有效期(1.6.0):过期不注入——与 disabled 同款"隐藏不删除",续期即恢复
-    && !isExpired(record, Date.now()))
+  const visible = records.filter(record => isCurrentMemory(record, now) && availableForRecall(record, now))
   const ordered = [...visible].sort((a, b) => {
     const pa = a.pinned === true ? 0 : 1
     const pb = b.pinned === true ? 0 : 1
@@ -322,6 +371,12 @@ export function renderIndexBody(records: MemoryRecord[]): string {
   })
   const lines = ordered.map(r => `- [${r.title ?? r.name}](${r.name}.md)${r.pinned === true ? ' 📌' : ''} — ${r.description}`)
   return lines.length > 0 ? `${lines.join('\n')}\n` : ''
+}
+
+/** Candidate records remain discoverable with their unverified status. */
+export function isCurrentMemory(record: MemoryRecord, now: number): boolean {
+  return record.disabled !== true && record.status !== 'disputed'
+    && record.status !== 'superseded' && !isExpired(record, now)
 }
 
 /** 判断路径是否为符号链接(读路径防护:防目录外内容被吸进索引注入系统提示词)。 */
@@ -507,6 +562,41 @@ export interface MemoryWriteInput extends Omit<MemoryRecord, 'scope' | 'origin'>
   origin?: Omit<MemoryOrigin, 'hash'>
 }
 
+interface LegacyAdoption {
+  copied: number
+  conflicts: string[]
+  skipped: number
+}
+
+type LegacyClaim = { target: string; complete: false } | { target: string; complete: true; result: LegacyAdoption }
+const LEGACY_CLAIM_FILE = '.auto-memory-legacy-adoption.json'
+
+function isLegacyMemoryFile(name: string): boolean {
+  return name.endsWith('.md') && name.toLowerCase() !== INDEX_FILENAME.toLowerCase()
+}
+
+async function readLegacyClaim(dir: string): Promise<LegacyClaim | null> {
+  const file = join(dir, LEGACY_CLAIM_FILE)
+  const stat = await fsp.lstat(file).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (stat === null) return null
+  if (!stat.isFile()) throw new Error('invalid legacy adoption record')
+  const claim = JSON.parse(await fsp.readFile(file, 'utf8')) as { target?: unknown; complete?: unknown; result?: LegacyAdoption } | null
+  if (typeof claim?.target !== 'string' || !isProjectKey(claim.target)) throw new Error('invalid legacy adoption record')
+  if (claim.complete === false) return { target: claim.target, complete: false }
+  const result = claim.result
+  if (claim.complete !== true || result == null || !Number.isSafeInteger(result.copied) || result.copied < 0
+    || !Number.isSafeInteger(result.skipped) || result.skipped < 0 || !Array.isArray(result.conflicts)
+    || !result.conflicts.every(name => typeof name === 'string')) throw new Error('invalid legacy adoption result')
+  return { target: claim.target, complete: true, result }
+}
+
+function writeLegacyClaim(dir: string, claim: LegacyClaim): Promise<void> {
+  return writeFileAtomic(join(dir, LEGACY_CLAIM_FILE), JSON.stringify(claim) + '\n', { mode: 0o600, dirMode: 0o700 })
+}
+
 export class MemoryStore {
   constructor(rootDir: string, options?: { staleAfterDays?: number }) {
     this.rootDir = rootDir
@@ -524,10 +614,100 @@ export class MemoryStore {
     return join(this.rootDir, projectKey(cwd))
   }
 
+  /** Inspect a legacy candidate without assigning its records to the current workspace. */
+  async legacyProject(cwd: string): Promise<{ slug: string; state: 'available' | 'claimed' | 'adopted' } | null> {
+    const slug = legacyProjectKey(cwd)
+    const dir = join(this.rootDir, slug)
+    if (!(await fsp.lstat(dir).catch(() => null))?.isDirectory()) return null
+    const claim = await readLegacyClaim(dir)
+    if (claim !== null && claim.target !== projectKey(cwd)) return { slug, state: 'claimed' }
+    if (claim?.complete === true) return { slug, state: 'adopted' }
+    const entries = await fsp.readdir(dir, { withFileTypes: true })
+    return entries.some(entry => entry.isFile() && isLegacyMemoryFile(entry.name)) ? { slug, state: 'available' } : null
+  }
+
+  /** Explicit adoption copies valid records once, preserving both the archive and existing destination records. */
+  async adoptLegacyProject(cwd: string, slug: string): Promise<LegacyAdoption> {
+    if (slug !== legacyProjectKey(cwd)) throw new Error('legacy directory does not match this workspace')
+    const source = join(this.rootDir, slug)
+    if (!(await fsp.lstat(source).catch(() => null))?.isDirectory()) throw new Error('legacy directory unavailable')
+    const target = projectKey(cwd)
+    const destination = this.dir('project', cwd)
+    return withLockRecovery(join(source, INDEX_FILENAME), async () => {
+      const claim = await readLegacyClaim(source)
+      if (claim !== null && claim.target !== target) throw new Error('legacy directory has already been assigned')
+      if (claim?.complete === true) return claim.result
+
+      await fsp.mkdir(destination, { recursive: true, mode: 0o700 })
+      if (!(await fsp.lstat(destination)).isDirectory()) throw new Error('project directory unavailable')
+      return withLockRecovery(join(destination, INDEX_FILENAME), async () => {
+        await saveProjectCwd(destination, cwd)
+        // Persist ownership before writing copies, so a retry or a concurrent claim cannot assign a second owner.
+        if (claim === null) await writeLegacyClaim(source, { target, complete: false })
+        const result: LegacyAdoption = { copied: 0, conflicts: [], skipped: 0 }
+        const entries = await fsp.readdir(source, { withFileTypes: true })
+        for (const entry of entries) {
+          if (!entry.isFile() || !isLegacyMemoryFile(entry.name)) continue
+          const raw = await fsp.readFile(join(source, entry.name), 'utf8')
+          const memory = parseMemory(raw, 'project')
+          if (memory === null || entry.name !== `${memory.name}.md`) { result.skipped++; continue }
+          const file = join(destination, entry.name)
+          const existing = await fsp.lstat(file).catch(error => {
+            if (error.code === 'ENOENT') return null
+            throw error
+          })
+          if (existing !== null) {
+            if (!existing.isFile() || raw !== await fsp.readFile(file, 'utf8')) result.conflicts.push(memory.name)
+            continue
+          }
+          await writeFileAtomic(file, raw, { mode: 0o600, dirMode: 0o700 })
+          result.copied++
+        }
+        await this.rebuildIndex('project', cwd)
+        await writeLegacyClaim(source, { target, complete: true, result })
+        return result
+      })
+    })
+  }
+
   /** 列出指定作用域全部记忆(畸形文件与 symlink 跳过;按 name 稳定排序)。 */
   async list(scope: MemoryScope, cwd?: string, signal?: AbortSignal): Promise<MemoryRecord[]> {
+    return this.listDirectory(this.dir(scope, cwd), scope, signal)
+  }
+
+  async listReference(slug: string, signal?: AbortSignal): Promise<MemoryRecord[]> {
+    const dir = await this.referenceDirectory(slug)
+    return this.listDirectory(dir, 'project', signal)
+  }
+
+  /** Only workspace-keyed memory directories can be used for cross-project recall. */
+  async referenceProjects(signal?: AbortSignal): Promise<string[]> {
     signal?.throwIfAborted()
-    const dir = this.dir(scope, cwd)
+    const entries = await fsp.readdir(this.rootDir, { withFileTypes: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    })
+    signal?.throwIfAborted()
+    return entries.filter(entry => entry.isDirectory() && isProjectKey(entry.name)).map(entry => entry.name).sort()
+  }
+
+  async readReference(slug: string, name: string): Promise<MemoryRecord | null> {
+    return this.readDirectory(await this.referenceDirectory(slug), name, 'project')
+  }
+
+  async referenceDirectory(slug: string): Promise<string> {
+    if (!isProjectKey(slug)) throw new Error('invalid reference project')
+    const dir = join(this.rootDir, slug)
+    if (!(await fsp.lstat(dir).catch(() => null))?.isDirectory()) throw new Error('reference project unavailable')
+    return dir
+  }
+
+  async referenceLabel(slug: string): Promise<string> {
+    return await readProjectCwd(this.rootDir, slug) ?? slug
+  }
+
+  private async listDirectory(dir: string, scope: MemoryScope, signal?: AbortSignal): Promise<MemoryRecord[]> {
+    signal?.throwIfAborted()
     let dirents
     try {
       dirents = await fsp.readdir(dir, { withFileTypes: true })
@@ -553,7 +733,11 @@ export class MemoryStore {
 
   /** 读单条记忆;不存在/为 symlink/畸形返回 null。 */
   async read(name: string, scope: MemoryScope, cwd?: string): Promise<MemoryRecord | null> {
-    const file = join(this.dir(scope, cwd), `${normalizeName(name)}.md`)
+    return this.readDirectory(this.dir(scope, cwd), name, scope)
+  }
+
+  private async readDirectory(dir: string, name: string, scope: MemoryScope): Promise<MemoryRecord | null> {
+    const file = join(dir, `${normalizeName(name)}.md`)
     if (isSymlink(file)) return null
     const raw = await fsp.readFile(file, 'utf8').catch(() => null)
     return raw === null ? null : parseMemory(raw, scope)
@@ -585,6 +769,7 @@ export class MemoryStore {
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 })
     let written: MemoryRecord | undefined
     await withLockRecovery(join(dir, INDEX_FILENAME), async () => {
+      if (scope === 'project' && cwd !== undefined) await saveProjectCwd(dir, cwd)
       // 锁内读旧记录拿生命周期基线(created/读取计数跨更新保留)
       const existing = parseMemory(
         await fsp.readFile(file, 'utf8').catch(() => ''),
@@ -617,6 +802,8 @@ export class MemoryStore {
       const body = sanitizeContent(record.body)
       const contentChanged = existing !== null
         && (existing.description !== description || existing.body !== body || existing.type !== record.type)
+      const procedure = record.procedure === true || existing?.procedure === true
+      const procedureChanged = procedure && (existing?.procedure !== true || contentChanged || title !== existing?.title)
       // #19 superseded 复活守卫(审查 major):固化候选(sanitize 恒带 status
       // 'candidate')不允许覆写 superseded 文件——create 路径的同名候选会把它
       // 复活重新注入,与谱系语义矛盾。superseded 只能经用户面板显式 restore
@@ -628,7 +815,18 @@ export class MemoryStore {
       if (record.status === undefined && contentChanged) {
         if (existing?.status === 'verified' || existing?.status === 'candidate') status = 'candidate'
       }
-      if (record.status === undefined && (detectDirectivePattern(body) === true || detectDirectivePattern(description) === true)) status = 'disputed'
+      const suspicious = (record.status === undefined || procedure) && (detectDirectivePattern(body) || detectDirectivePattern(description))
+      if (suspicious && (!procedure || status !== 'superseded')) status = 'disputed'
+      if (procedure) {
+        if (record.type !== 'feedback' || ((procedureChanged || record.status === 'verified') && parseProcedure(body) === undefined)) {
+          throw new Error('A procedure must be feedback with non-empty Preconditions, Steps, Verification and Source sections.')
+        }
+        if (record.status === 'verified' && (procedureChanged || suspicious
+          || (existing?.status !== 'candidate' && existing?.status !== 'verified'))) {
+          throw new Error('The procedure must be reviewed as saved. Reload it before verifying.')
+        }
+        if (status === undefined || (procedureChanged && status === 'verified')) status = 'candidate'
+      }
       // evidence.quote 是自由文本(固化模型提供),与 description/body 同过
       // sanitizeContent 单点清洗;内容变化且调用方未带新证据 → 旧证据失效
       const evidenceSource = record.evidence ?? (contentChanged ? undefined : existing?.evidence)
@@ -638,7 +836,7 @@ export class MemoryStore {
       // #19 谱系指针继承(防面板整条重写剥链——toggleFlag/setStatus 不带谱系字段);
       // 离开 superseded 态(显式传非 superseded 的 status)时清 supersededBy(链只活在被取代态)
       const supersededBy = status === 'superseded' ? (record.supersededBy ?? existing?.supersededBy) : undefined
-      const supersedes = record.supersedes ?? existing?.supersedes
+      const supersedes = record.supersedes === '' ? undefined : record.supersedes ?? existing?.supersedes
       // 导入溯源:首次导入按清洗后内容算指纹;后续任何写入(工具/固化/面板
       // 置顶停用)原样继承首次指纹,绝不重算——指纹只标记"导入瞬间的内容",
       // 撤销时用它判定这条是否已被改过。内容更新不重算 ≠ 指纹失效,比对时
@@ -653,6 +851,16 @@ export class MemoryStore {
       const validUntil = record.validUntil !== undefined
         ? (record.validUntil > 0 ? record.validUntil : undefined)
         : existing?.validUntil
+      const timesChanged = validUntil !== existing?.validUntil
+      const restored = existing?.status === 'superseded' && status !== 'superseded'
+      const needsTimeReview = contentChanged || title !== existing?.title || timesChanged || restored
+      const validFrom = record.validFrom === 0 ? undefined
+        : record.validFrom ?? (needsTimeReview ? undefined : existing?.validFrom)
+      if (record.validFrom !== undefined && validFrom !== undefined
+        && (!isMemoryTimestamp(validFrom) || validFrom > Date.now()
+          || (validUntil !== undefined && validFrom >= validUntil))) {
+        throw new Error('Effective time must be a valid past or present timestamp before expiry.')
+      }
       // keywords 透传(1.7.0):显式数组优先(空数组 = 清除);未传继承
       const keywords = record.keywords !== undefined
         ? (record.keywords.length > 0 ? record.keywords.slice(0, 5) : undefined)
@@ -666,6 +874,7 @@ export class MemoryStore {
         ...(evidence !== undefined ? { evidence } : {}),
         ...(supersededBy !== undefined ? { supersededBy } : {}),
         ...(supersedes !== undefined ? { supersedes } : {}),
+        ...(procedure ? { procedure: true } : {}),
         ...(title !== undefined ? { title: sanitizeContent(title) } : {}),
         description,
         body,
@@ -679,10 +888,15 @@ export class MemoryStore {
         // 传 reads 求和,被 mergeLifecycleMeta 的 existing 继承覆盖会静默丢计数)
         ...(record.reads !== undefined ? { reads: record.reads } : {}),
         ...(record.lastReadMs !== undefined ? { lastReadMs: record.lastReadMs } : {}),
+        ...(record.legacyReads !== undefined ? { legacyReads: record.legacyReads } : {}),
+        ...(record.legacyLastReadMs !== undefined ? { legacyLastReadMs: record.legacyLastReadMs } : {}),
         scope,
       }
       if (validUntil === undefined) delete next.validUntil // 哨兵 0/显式清除:键不落盘
       else next.validUntil = validUntil
+      if (validFrom === undefined) delete next.validFrom
+      else next.validFrom = validFrom
+      if (supersedes === undefined) delete next.supersedes
       if (keywords === undefined) delete next.keywords
       else next.keywords = keywords
       written = next
@@ -768,7 +982,10 @@ export class MemoryStore {
     const dir = this.dir(scope, cwd)
     const dirExists = await fsp.stat(dir).then(() => true, () => false)
     if (!dirExists) return
-    await withLockRecovery(join(dir, INDEX_FILENAME), () => this.rebuildIndex(scope, cwd))
+    await withLockRecovery(join(dir, INDEX_FILENAME), async () => {
+      if (scope === 'project' && cwd !== undefined) await saveProjectCwd(dir, cwd)
+      await this.rebuildIndex(scope, cwd)
+    })
       .catch(() => {}) // 刷新失败不阻塞任何路径
   }
 
@@ -878,7 +1095,7 @@ export class MemoryStore {
    * 同步列出两层全部记忆(1.7.0,keywords 相关性打分用;与 readIndexSync
    * 同纪律——text 函数是同步路径,不能 await)。跳过索引/symlink/坏文件。
    */
-  listAllSync(cwd?: string): MemoryRecord[] {
+  listAllSync(cwd?: string, includeUser = true): MemoryRecord[] {
     const out: MemoryRecord[] = []
     const scan = (dir: string, scope: MemoryScope): void => {
       let dirents
@@ -896,7 +1113,7 @@ export class MemoryStore {
         } catch { /* 坏文件跳过 */ }
       }
     }
-    scan(this.dir('user'), 'user')
+    if (includeUser) scan(this.dir('user'), 'user')
     if (cwd !== undefined) scan(this.dir('project', cwd), 'project')
     return out
   }
@@ -919,7 +1136,7 @@ export class MemoryStore {
       return out
     }
     for (const entry of entries.sort()) {
-      if (!entry.startsWith('--') || !entry.endsWith('--') || entry === USER_SCOPE_DIR) continue
+      if (!isProjectKey(entry)) continue
       const dir = join(this.rootDir, entry)
       let dirents
       try {

@@ -13,13 +13,21 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { Session } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { MemoryStore } from './store.ts'
-import { normalizeName, memoryScore, DEFAULT_IMPORTANCE, detectSecrets } from './store.ts'
+import { normalizeName, memoryScore, DEFAULT_IMPORTANCE, detectSecrets, isCurrentMemory } from './store.ts'
 import { indexByteBudget } from './prompt.ts'
-import { recallState, recallNotes, searchRecall } from './recall.ts'
+import { LIBRARY_QUERY_LIMIT, recallState, recallNotes, searchRecall } from './recall.ts'
+import { availableForRecall } from './procedure.ts'
+import type { SearchExposure } from './audit.ts'
+import { crossProjectSources, loadCrossProjectMemories } from './cross-project.ts'
+import type { WorktreeReferences } from './worktree-references.ts'
+import { readSourceContext, SOURCE_CONTEXT_STATES } from './source-context.ts'
+import { buildMemoryHistory, HISTORY_ISSUES, parseMemoryInstant, resolveMemoryAt, type MemoryAtFailure } from './memory-history.ts'
+import { projectKey } from './store.ts'
 import { expandLinks } from './links.ts'
-import type { MemoryScope } from './types.ts'
+import type { MemoryScope, SessionMemoryMode } from './types.ts'
 
 const recallFields = {
   status: { type: 'string', enum: ['candidate', 'verified', 'disputed', 'superseded'] },
@@ -27,6 +35,15 @@ const recallFields = {
   expired: { type: 'boolean', description: 'Present when this memory passed its shelf life (validUntil)' },
   supersededBy: { type: 'string', description: 'The name of this memory’s successor, when known' },
 } as const
+
+const memoryAtErrors: Record<MemoryAtFailure, string> = {
+  'invalid-time': 'Use a past or present ISO timestamp with a timezone offset.',
+  'incomplete-history': 'Version history has broken or conflicting links; the version at this time is unknown.',
+  'unconfirmed-time': 'A required effective time has not been confirmed in the Memory Library.',
+  'conflicting-dates': 'Saved validity dates conflict; review them in the Memory Library.',
+  'outside-interval': 'No saved version was effective at the requested time.',
+  disputed: 'The version at the requested time is disputed; verify its source before relying on it.',
+}
 
 /**
  * 索引占用分档(1.8.0,纯函数):75%/90% 两级(受 Claude Code 官方 auto-memory
@@ -45,15 +62,49 @@ function parseExplicitScope(raw: string | undefined): MemoryScope | undefined {
 
 /** 注册记忆工具。 */
 /** 注册记忆工具。enableUserScope/maxBytes 传**可变配置对象**(1.4.0 设置中心热切换;读时求值)。 */
-export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { enableUserScope: boolean, maxBytes: number }): void {
-  /** 当前部署可访问的作用域(user 层被配置禁用时从一切路径剔除)。 */
-  const availableScopes = (): readonly MemoryScope[] => config.enableUserScope ? ['user', 'project'] : ['project']
-
-  const guardScope = (scope: MemoryScope): MemoryScope => {
-    if (scope === 'user' && !config.enableUserScope) {
-      throw new Error("user scope is disabled by configuration (enableUserScope: false); use 'project'")
+export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { enableUserScope: boolean, maxBytes: number }, options: {
+  worktrees?: WorktreeReferences
+  sessionMode?: (session: Session | undefined) => SessionMemoryMode
+  onSearch?: (event: SearchExposure) => Promise<void>
+} = {}): void {
+  const canReadOtherProjects = (session: Session | undefined) => (options.sessionMode?.(session) ?? 'default') === 'default'
+  const requireCrossProjectAccess = (session: Session | undefined): void => {
+    if (!canReadOtherProjects(session)) throw new Error('Only this workspace’s memory is available in this session.')
+  }
+  const readOnlySource = async (scope: string | undefined, session: Session | undefined, signal?: AbortSignal, project?: string) => {
+    if (scope !== 'cross_project' && scope !== 'worktree') return undefined
+    requireCrossProjectAccess(session)
+    const cwd = session?.header.cwd
+    if (scope === 'cross_project') {
+      if (project === undefined) throw new Error('Use the project ID from a cross-project search to read a result.')
+      const [source] = await crossProjectSources(store, requireCwd(cwd), project, signal)
+      return { source: source!, scope, current: () => canReadOtherProjects(session) }
     }
-    return scope
+    const grant = cwd ? await options.worktrees?.resolve(cwd, signal) : undefined
+    if (!cwd || grant === undefined) throw new Error('Link a worktree in Memory Library first, or review the existing link.')
+    return {
+      source: grant.source, scope,
+      current: async () => (options.sessionMode?.(session) ?? 'default') === 'default'
+        && await options.worktrees?.current(cwd, grant) === true,
+    }
+  }
+  const access = (session: Session | undefined) => {
+    const mode = options.sessionMode?.(session) ?? 'default'
+    if (mode === 'off') throw new Error('Persistent memory is disabled for this session.')
+    const user = mode === 'default' && config.enableUserScope
+    const scopes = (scope?: MemoryScope): readonly MemoryScope[] => {
+      if (scope === undefined) return user ? ['user', 'project'] : ['project']
+      if (scope === 'user' && !user) throw new Error(mode === 'workspace'
+        ? 'Only this workspace’s memory is available in this session.'
+        : "user scope is disabled by configuration (enableUserScope: false); use 'project'")
+      return [scope]
+    }
+    return { user, scopes }
+  }
+  const register = (definition: Parameters<typeof ctx.tools.register>[0]): void => {
+    ctx.tools.register(definition, options.sessionMode === undefined ? undefined : {
+      when: ({ agent }) => options.sessionMode?.(agent.session) !== 'off',
+    })
   }
 
   /** 需要 project 作用域时可信赖的会话 cwd;缺失即拒绝(与官方 tool-todo 同语义)。 */
@@ -62,7 +113,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     return cwd
   }
 
-  ctx.tools.register(defineTool({
+  register(defineTool({
     name: 'memory_write',
     description: 'Write or update one persistent memory (a fact that should survive across sessions). '
       + 'Reuse an existing name to UPDATE that memory instead of creating a near-duplicate. '
@@ -85,8 +136,9 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       },
       body: {
         type: 'string', required: true,
-        description: 'The fact itself, in markdown. Cross-link with [[other-name]]. feedback type: end with **Why:** and **How to apply:** lines',
+        description: 'Markdown fact. Cross-link with [[other-name]]. Ordinary feedback uses **Why:** and **How to apply:** lines.',
       },
+      procedure: { type: 'boolean', description: 'Propose a reusable, previously validated procedure for human review. Use type feedback and four Markdown sections: ## Preconditions, ## Steps, ## Verification, ## Source. Record the successful check and where it was observed.' },
       title: {
         type: 'string',
         description: 'Optional human-readable heading shown in the index (any language); defaults to name',
@@ -122,18 +174,24 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
           scope: { type: 'string', required: true, enum: ['project', 'user'] },
           pinned: { type: 'boolean', required: true },
           redacted: { type: 'integer' },
+          procedurePendingReview: { type: 'boolean' },
           indexLevel: { type: 'string', enum: ['getting-full', 'near-cap'] },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: `Memory ${value.operation}: ${value.name} (${value.scope}${value.pinned ? ', pinned' : ''})${(value.redacted ?? 0) > 0 ? ` — ⚠ ${String(value.redacted)} secret(s) detected and redacted; do not store credentials in memories` : ''}${value.indexLevel === 'getting-full' ? ' — note: the memory index is filling up' : ''}${value.indexLevel === 'near-cap' ? ' — note: the memory index is near its budget; consider merging related memories instead of adding new ones' : ''}` }],
+      render: (_args, value) => [{ type: 'text', text: `Memory ${value.operation}: ${value.name} (${value.scope}${value.pinned ? ', pinned' : ''})${value.procedurePendingReview ? ' — procedure awaiting review in Memory Library' : ''}${(value.redacted ?? 0) > 0 ? ` — ⚠ ${String(value.redacted)} secret(s) detected and redacted; do not store credentials in memories` : ''}${value.indexLevel === 'getting-full' ? ' — note: the memory index is filling up' : ''}${value.indexLevel === 'near-cap' ? ' — note: the memory index is near its budget; consider merging related memories instead of adding new ones' : ''}` }],
     },
     async execute(args, exec) {
+      const policy = access(exec.agent?.session)
       const cwd = requireCwd(exec.agent?.session.header.cwd)
       const name = normalizeName(args.name)
       // 未显式指定 scope:先在可访问层内查重,命中层即更新层;未命中落到 project
       const explicit = parseExplicitScope(args.scope)
-      const existing = await store.findIn(name, availableScopes(), cwd)
-      const scope = guardScope(explicit ?? existing?.scope ?? 'project')
+      if (explicit !== undefined) policy.scopes(explicit)
+      const existing = await store.findIn(name, policy.scopes(), cwd)
+      const scope = explicit ?? existing?.scope ?? 'project'
+      if (args.body.length > 2000 && (args.procedure === true || (existing?.scope === scope && existing.procedure === true))) {
+        throw new Error('A procedure must fit in 2,000 characters, including its source and verification sections.')
+      }
       // 密钥透明告警(1.6.0):脱敏一直在 store 单点发生(静默),这里给写入方
       // 一句明确回执——模型知道自己刚试图存密钥,下次学会不存。
       // title 也过 store 脱敏但不在 body/description 主战场——一并计数防漏报(审查修复)
@@ -148,7 +206,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
           : Number.isSafeInteger(days) && days >= 1 && days <= 3650
             ? Date.now() + days * 86_400_000
             : undefined
-      await store.write({
+      const saved = await store.write({
         name,
         title: args.title !== undefined && args.title.trim().length > 0 ? args.title.trim().slice(0, 80) : undefined,
         ...(args.pinned !== undefined ? { pinned: args.pinned } : {}),
@@ -164,13 +222,14 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
         description: args.description.trim().slice(0, 160),
         type: args.type,
         body: args.body.slice(0, 2000),
+        ...(args.procedure === true ? { procedure: true } : {}),
       }, scope, cwd)
       const operation: 'created' | 'updated' = existing === null || existing.scope !== scope ? 'created' : 'updated'
       // 索引硬顶回执(1.7.0 引入,1.8.0 升两级——受 Claude Code 官方 auto-memory
       // 近限提示启发):75% 温和预告,90% 强提示建议合并。口径=注入整段(两层
       // 索引和;scope=user 时不再叠 user 层防双计,审查 major 修复)。劝告不阻断。
       const budgetNow = indexByteBudget(config.maxBytes)
-      const idxBytes = (config.enableUserScope && scope !== 'user'
+      const idxBytes = (policy.user && scope !== 'user'
         ? Buffer.byteLength(store.readIndexSync('user') ?? '', 'utf8')
         : 0)
         + Buffer.byteLength(store.readIndexSync(scope, cwd) ?? '', 'utf8')
@@ -178,6 +237,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       const indexLevel = indexLevelFor(usageRatio)
       return {
         name, operation, scope, pinned: (args.pinned ?? existing?.pinned) === true,
+        ...(saved?.procedure === true && saved.status !== 'verified' ? { procedurePendingReview: true } : {}),
         ...(secretHits > 0 ? { redacted: secretHits } : {}),
         ...(indexLevel !== undefined ? { indexLevel } : {}),
       }
@@ -185,13 +245,17 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     presentCall: args => ({ card: 'generic', title: `Memory write: ${String(args.name)}`, kind: 'other', rawInput: args }),
   }))
 
-  ctx.tools.register(defineTool({
+  register(defineTool({
     name: 'memory_read',
     description: 'Read one persistent memory by name (full body, with one level of [[name]] cross-links resolved). '
-      + 'Search the injected memory index for the name first.',
+      + 'Includes saved source evidence when available. Search the injected memory index for the name first.',
     parameters: {
       name: { type: 'string', required: true, description: 'Memory name from the index (kebab-case)' },
-      scope: { type: 'string', enum: ['project', 'user'], description: 'Limit to one scope; default searches user then project' },
+      scope: { type: 'string', enum: ['project', 'user', 'cross_project', 'worktree'], description: 'Default searches user then project. Use cross_project together with project to read an example from another workspace, or worktree for the linked worktree.' },
+      project: { type: 'string', description: 'With scope cross_project, specify the result’s source project ID, or an exact workspace path or unique project name.' },
+      includeSourceContext: { type: 'boolean', description: 'Look up a brief window around the saved quote in its source session within the current workspace' },
+      includeHistory: { type: 'boolean', description: 'Show saved versions in the same scope and any broken or conflicting version links. Use this to compare versions or find what replaced a historical record.' },
+      at: { type: 'string', description: 'Read the version effective at this past timestamp, such as 2026-11-23T14:30:00+08:00. Requires effective times confirmed in the Memory Library.' },
     },
     output: {
       schema: {
@@ -203,7 +267,63 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
           type: { type: 'string', required: true },
           body: { type: 'string', required: true },
           scope: { type: 'string', required: true },
+          procedure: { type: 'boolean', description: 'A reviewed reusable procedure. Check its preconditions and use its verification actions.' },
+          project: { type: 'string', description: 'Source project ID for a cross-project example' },
+          referenceProject: { type: 'string', description: 'Identity of the read-only source project' },
           ...recallFields,
+          evidence: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              sessionId: { type: 'string', required: true },
+              quote: { type: 'string', required: true },
+            },
+          },
+          sourceContext: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              state: { type: 'string', required: true, enum: [...SOURCE_CONTEXT_STATES] },
+              text: { type: 'string' },
+              fromSequence: { type: 'integer' },
+              toSequence: { type: 'integer' },
+            },
+          },
+          asOf: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              at: { type: 'string', required: true, description: 'Queried ISO timestamp in UTC' },
+              validFromMs: { type: 'integer', required: true, description: 'Inclusive start of the resolved interval' },
+              validUntilMs: { type: 'integer', description: 'Exclusive end of the resolved interval, when known' },
+            },
+          },
+          history: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              latest: { type: 'string', description: 'Last linked version when the chain is complete. Check its status and expiry before relying on it.' },
+              versions: {
+                type: 'array', required: true, items: {
+                  type: 'object', additionalProperties: false,
+                  properties: {
+                    name: { type: 'string', required: true },
+                    description: { type: 'string', required: true },
+                    ...recallFields,
+                    validFromMs: { type: 'integer', description: 'User-confirmed effective time, in epoch milliseconds' },
+                    validUntilMs: { type: 'integer', description: 'Saved expiry, in epoch milliseconds' },
+                    sourceSession: { type: 'string' },
+                  },
+                },
+              },
+              issues: {
+                type: 'array', required: true, items: {
+                  type: 'object', additionalProperties: false,
+                  properties: {
+                    kind: { type: 'string', required: true, enum: [...HISTORY_ISSUES] },
+                    name: { type: 'string', required: true },
+                    related: { type: 'array', items: { type: 'string' } },
+                  },
+                },
+              },
+            },
+          },
           ageDays: { type: 'integer', description: 'How many days ago this memory was last updated (freshness signal)' },
           linked: {
             type: 'array',
@@ -234,24 +354,63 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
         const linked = linkedList.length === 0
           ? ''
           : `\n\nLinked memories:\n${linkedList.map(l => `- ${l.name}${recallNotes(l)} — ${l.description}`).join('\n')}`
-        const notes = recallNotes(value)
-        return [{ type: 'text', text: `--- name: ${value.name}\ndescription: ${value.description}\ntype: ${value.type}\nscope: ${value.scope}\n---\n\n${notes ? `${notes.trim()}\n\n` : ''}${value.body}${freshness}${linked}` }]
+        const notes = (value.procedure ? ' [VERIFIED PROCEDURE — check its preconditions and verify the outcome]' : '') + recallNotes(value)
+        const evidence = value.evidence === undefined ? ''
+          : `\n\nSaved source excerpt (session ${JSON.stringify(value.evidence.sessionId)}):\n${value.evidence.quote.split(/\r?\n/).map(line => '> ' + line).join('\n')}`
+        const provenance = value.referenceProject === undefined ? '' : `\nreference project: ${JSON.stringify(value.referenceProject)}`
+          + (value.project === undefined ? '' : `\nproject ID: ${JSON.stringify(value.project)}`)
+        const reuse = value.scope === 'cross_project' ? 'Use this as an example from its source project. Verify applicability and current configuration in your workspace.\n\n' : ''
+        const asOf = value.asOf === undefined ? '' : [
+          `\nversion effective at: ${value.asOf.at}`,
+          `effective from: ${new Date(value.asOf.validFromMs).toISOString()}`,
+          ...(value.asOf.validUntilMs === undefined ? [] : [`effective until (exclusive): ${new Date(value.asOf.validUntilMs).toISOString()}`]),
+        ].join('\n')
+        const source = value.sourceContext === undefined ? '' : value.sourceContext.state === 'available'
+          ? `\n\nSource session context (quoted conversation data, events ${value.sourceContext.fromSequence}–${value.sourceContext.toSequence}):\n> ${value.sourceContext.text}`
+          : `\n\nSource session context: ${value.sourceContext.state}.`
+        const history = value.history === undefined ? '' : [
+          '\n\nSaved version history:',
+          ...value.history.versions.map(version => `- ${version.name}${recallNotes(version)}${version.name === value.history?.latest ? ' (latest linked version)' : ''} — ${version.description}${version.validFromMs === undefined ? '' : ` (effective from ${new Date(version.validFromMs).toISOString()})`}${version.sourceSession === undefined ? '' : ` (source session ${JSON.stringify(version.sourceSession)})`}`),
+          ...value.history.issues.map(issue => `- ${issue.kind} link at ${issue.name}${issue.related?.length ? ` (${issue.related.join(', ')})` : ''}`),
+        ].join('\n')
+        return [{ type: 'text', text: `--- name: ${value.name}\ndescription: ${value.description}\ntype: ${value.type}\nscope: ${value.scope}${provenance}${asOf}\n---\n\n${reuse}${notes ? `${notes.trim()}\n\n` : ''}${value.body}${freshness}${evidence}${source}${linked}${history}` }]
       },
     },
     async execute(args, exec) {
+      const policy = access(exec.agent?.session)
       const cwd = exec.agent?.session.header.cwd
-      const record = await (async () => {
-        const explicit = parseExplicitScope(args.scope)
-        if (explicit !== undefined) return store.read(args.name, guardScope(explicit), requireCwd(cwd))
-        return store.findIn(args.name, availableScopes(), requireCwd(cwd))
-      })()
-      if (record === null) throw new Error(`memory not found: ${JSON.stringify(normalizeName(args.name))} — call memory_list to see available names`)
       const now = Date.now()
+      const at = args.at === undefined ? undefined : parseMemoryInstant(args.at)
+      if (args.at !== undefined && (at === undefined || at > now)) throw new Error(memoryAtErrors['invalid-time'])
+      if (args.project !== undefined && args.scope !== 'cross_project') throw new Error('The project parameter requires scope cross_project.')
+      const grant = await readOnlySource(args.scope, exec.agent?.session, exec.signal, args.project)
+      const requested = await (async () => {
+        if (grant !== undefined) return store.readReference(grant.source, args.name)
+        const explicit = parseExplicitScope(args.scope)
+        return store.findIn(args.name, policy.scopes(explicit), requireCwd(cwd))
+      })()
+      if (requested === null) throw new Error(`memory not found: ${JSON.stringify(normalizeName(args.name))} — call memory_list to see available names`)
+      const history = at !== undefined || args.includeHistory === true
+        ? buildMemoryHistory(grant === undefined ? await store.list(requested.scope, cwd, exec.signal)
+          : await store.listReference(grant.source, exec.signal), requested.name)
+        : undefined
+      if (grant !== undefined && !(await grant.current())) throw new Error('The project reference changed; retry with the current reference.')
+      const historical = history !== undefined && at !== undefined ? resolveMemoryAt(history, at, now) : undefined
+      if (historical !== undefined && historical.state !== 'available') throw new Error(memoryAtErrors[historical.state])
+      const record = historical?.version ?? requested
+      if (!availableForRecall(record, now)) throw new Error('This procedure is not available for reuse. Review its state in Memory Library.')
       // 读取计数(best-effort,失败不影响返回)
-      void store.touch(record.name, record.scope, cwd).catch(() => {})
+      if (grant === undefined && at === undefined) void store.touch(record.name, record.scope, cwd).catch(() => {})
       // 召回展开:一层 [[name]] 链接摘要(纯函数见 src/links.ts)
-      const { linked } = await expandLinks(record.body, record.name, name =>
-        store.findIn(name, availableScopes(), cwd), now)
+      const { linked } = at === undefined ? await expandLinks(record.body, record.name, async name => {
+        const related = grant === undefined ? await store.findIn(name, policy.scopes(), cwd) : await store.readReference(grant.source, name)
+        return related !== null && availableForRecall(related, now) ? related : null
+      }, now) : { linked: [] }
+      const referenceProject = grant === undefined ? undefined : await store.referenceLabel(grant.source)
+      const sourceContext = args.includeSourceContext !== true ? undefined
+        : grant?.scope === 'cross_project' && record.evidence !== undefined ? { state: 'outside-workspace' as const }
+        : await readSourceContext(ctx, record.evidence, cwd, exec.signal)
+      if (grant !== undefined && !(await grant.current())) throw new Error('The project reference changed; retry with the current reference.')
       // 新鲜度(1.7.0,sage-mem 思路):召回时明示"这段信息多旧"——模型自行
       // 打折旧信息,引用动作不该让陈旧记忆显得更权威
       const ageAnchor = record.updatedMs ?? record.createdMs
@@ -259,16 +418,36 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
         ? Math.max(0, Math.floor((now - ageAnchor) / 86_400_000))
         : undefined
       return {
-        name: record.name, description: record.description, type: record.type, body: record.body, scope: record.scope, linked,
-        ...(ageDays !== undefined ? { ageDays } : {}),
-        ...recallState(record, now),
+        name: record.name, description: record.description, type: record.type, body: record.body,
+        scope: grant?.scope ?? record.scope, linked,
+        ...(record.procedure === true ? { procedure: true } : {}),
+        ...(ageDays !== undefined && at === undefined ? { ageDays } : {}),
+        ...(record.evidence !== undefined ? { evidence: record.evidence } : {}),
+        ...(sourceContext !== undefined ? { sourceContext } : {}),
+        ...(grant?.scope === 'cross_project' ? { project: grant.source } : {}),
+        ...(referenceProject !== undefined ? { referenceProject } : {}),
+        ...(historical === undefined || at === undefined ? {} : { asOf: {
+          at: new Date(at).toISOString(), validFromMs: historical.from,
+          ...(historical.until === undefined ? {} : { validUntilMs: historical.until }),
+        } }),
+        ...(history === undefined || args.includeHistory !== true ? {} : { history: {
+          ...history,
+          latest: history.versions.some(version => version.name === history.latest && availableForRecall(version, now)) ? history.latest : undefined,
+          versions: history.versions.filter(version => availableForRecall(version, now)).map(version => ({
+            name: version.name, description: version.description.slice(0, 160), ...recallState(version, now),
+            ...(version.validFrom === undefined ? {} : { validFromMs: version.validFrom }),
+            ...(version.validUntil === undefined ? {} : { validUntilMs: version.validUntil }),
+            ...(version.evidence === undefined ? {} : { sourceSession: version.evidence.sessionId }),
+          })),
+        } }),
+        ...recallState(record, at ?? now),
       }
     },
     isConcurrencySafe: () => true,
     presentCall: args => ({ card: 'generic', title: `Memory read: ${String(args.name)}`, kind: 'other', rawInput: args }),
   }))
 
-  ctx.tools.register(defineTool({
+  register(defineTool({
     name: 'memory_list',
     description: 'List persistent memories (name, description, type, scope). Use before writing to avoid duplicates.',
     parameters: {
@@ -305,15 +484,12 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     },
     async execute(args, exec) {
       const cwd = exec.agent?.session.header.cwd
-      const explicit = parseExplicitScope(args.scope)
-      const scopes: readonly MemoryScope[] = explicit !== undefined
-        ? [guardScope(explicit)]
-        : availableScopes()
+      const scopes = access(exec.agent?.session).scopes(parseExplicitScope(args.scope))
       const memories = (await Promise.all(scopes.map(async scope => {
         const records = scope === 'project' ? await store.list(scope, requireCwd(cwd)) : await store.list(scope)
         // 三因子排序(与注入索引一致):pinned → importance×recency → name
         const now = Date.now()
-        return [...records]
+        return records.filter(record => availableForRecall(record, now))
           .sort((a, b) => {
             const pa = a.pinned === true ? 0 : 1
             const pb = b.pinned === true ? 0 : 1
@@ -330,12 +506,15 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     presentCall: () => ({ card: 'generic', title: 'Memory list', kind: 'other', rawInput: null }),
   }))
 
-  ctx.tools.register(defineTool({
+  register(defineTool({
     name: 'memory_search',
-    description: 'Search persistent memories by keywords (CJK-aware; matches names, descriptions and bodies). Returns up to 8 matches with short excerpts and any trust or lifecycle flags. Use memory_read with the result’s name and scope for the full record.',
+    description: 'Search persistent memories by words, aliases, or technical identifiers (CJK-aware). Search the current project and user memory for local facts. Use cross_project when the user names another project or when useful examples are missing locally. Cross-project findings are experience from their source workspace. Verify current-workspace facts locally. Use memory_read with the result’s name, scope and project ID, and with at or includeHistory for historical questions.',
     parameters: {
-      query: { type: 'string', required: true, description: 'Keywords to search for (space-separated)' },
-      scope: { type: 'string', enum: ['project', 'user'], description: 'Limit to one scope; default searches both' },
+      query: { type: 'string', required: true, description: 'Terms, a short phrase, path, version, or error code to search for' },
+      currentOnly: { type: 'boolean', description: 'Exclude superseded, disputed, disabled and expired records. Defaults to true for cross-project searches. Set false for deliberate historical or inactive lookups.' },
+      procedureOnly: { type: 'boolean', description: 'Return only human-reviewed reusable procedures. Use for recurring troubleshooting or migration tasks.' },
+      scope: { type: 'string', enum: ['project', 'user', 'cross_project', 'worktree'], description: 'Default searches current project and user. cross_project returns up to five examples from other projects. worktree searches the linked worktree.' },
+      project: { type: 'string', description: 'Optional with scope cross_project. Limit the search to an exact workspace path, unique project name or known source project ID.' },
     },
     output: {
       schema: {
@@ -352,45 +531,73 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
                 description: { type: 'string', required: true },
                 type: { type: 'string', required: true },
                 scope: { type: 'string', required: true },
-                score: { type: 'number', required: true },
+                score: { type: 'number', required: true, description: 'Relative ranking score for this query, from 0 to 1' },
                 excerpt: { type: 'string', required: true },
+                procedure: { type: 'boolean' },
+                project: { type: 'string', description: 'Pass this source project ID to memory_read' },
+                projectLabel: { type: 'string', description: 'Workspace that the example comes from' },
                 ...recallFields,
               },
             },
           },
           query: { type: 'string', required: true },
+          referenceProject: { type: 'string', description: 'Identity of the read-only source project' },
         },
       },
-      render: (_args, value) => [{
+      render: (args, value) => [{
         type: 'text',
         text: value.matches.length === 0
-          ? `No memories match ${JSON.stringify(value.query)} — call memory_list to see all.`
-          : value.matches.map(m => `- ${m.name} (${m.scope}/${m.type})${recallNotes(m)} — ${m.description}\n  excerpt: ${m.excerpt}`).join('\n'),
+          ? `No memories match ${JSON.stringify(value.query)}${args.scope === 'cross_project' ? ' in the selected cross-project scope.' : args.currentOnly === true ? ' among current records.' : ' — call memory_list to see all.'}`
+          : (value.referenceProject === undefined ? '' : `Read-only reference project: ${JSON.stringify(value.referenceProject)}\n`) +
+            value.matches.map(m => `- ${m.name} (${m.scope}/${m.type})${m.procedure ? ' [VERIFIED PROCEDURE]' : ''}${recallNotes(m)} — ${m.description}${m.project === undefined ? '' : `\n  source: ${JSON.stringify(m.projectLabel)} (project ID: ${JSON.stringify(m.project)})`}\n  excerpt: ${m.excerpt}`).join('\n'),
       }],
     },
     async execute(args, exec) {
-      const cwd = exec.agent?.session.header.cwd
+      const session = exec.agent?.session
+      const policy = access(session)
+      const cwd = session?.header.cwd
       const query = String(args.query ?? '').trim()
       if (query.length === 0) throw new Error('query must be a non-empty string')
-      const explicit = parseExplicitScope(args.scope)
-      const scopes: readonly MemoryScope[] = explicit !== undefined
-        ? [guardScope(explicit)]
-        : availableScopes()
-      const all = (await Promise.all(scopes.map(async scope =>
-        scope === 'project' ? await store.list(scope, requireCwd(cwd)) : await store.list(scope)))).flat()
-      const matches = searchRecall(all, query, Date.now())
-      // 召回计数(1.4.0):搜索命中前 3 也算一次主动召回(与 memory_read 同一
-      // reads 口径)——best-effort,失败不影响返回(与 touch 既有纪律一致)
-      for (const match of matches.slice(0, 3)) {
-        void store.touch(match.name, match.scope, cwd).catch(() => {})
+      const crossProject = args.scope === 'cross_project'
+      if (args.project !== undefined && !crossProject) throw new Error('The project parameter requires scope cross_project.')
+      if (crossProject) {
+        requireCrossProjectAccess(session)
+        if (query.length > LIBRARY_QUERY_LIMIT) throw new Error(`Use a cross-project query of at most ${LIBRARY_QUERY_LIMIT} characters.`)
       }
-      return { matches, query }
+      const grant = crossProject ? undefined : await readOnlySource(args.scope, session, exec.signal)
+      const sources = crossProject ? await crossProjectSources(store, requireCwd(cwd), args.project, exec.signal) : []
+      const all = crossProject ? await loadCrossProjectMemories(store, sources, exec.signal)
+        : grant !== undefined ? await store.listReference(grant.source, exec.signal)
+        : (await Promise.all(policy.scopes(parseExplicitScope(args.scope)).map(scope =>
+          store.list(scope, scope === 'project' ? requireCwd(cwd) : undefined, exec.signal)))).flat()
+      const now = Date.now()
+      const currentOnly = args.currentOnly ?? crossProject
+      const candidates = currentOnly || args.procedureOnly === true
+        ? all.filter(record => (!currentOnly || isCurrentMemory(record, now))
+          && (args.procedureOnly !== true || record.procedure === true))
+        : all
+      const ranked = searchRecall(candidates, query, now, { preferVerified: crossProject })
+      const matches = crossProject ? ranked.slice(0, 5) : ranked
+      const referenceProject = grant === undefined ? undefined : await store.referenceLabel(grant.source)
+      const defaultProjectSlug = grant?.source ?? (cwd ? projectKey(cwd) : undefined)
+      const byProject = Map.groupBy(matches, match => match.project ?? defaultProjectSlug)
+      const labels = crossProject ? new Map(await Promise.all([...byProject.keys()].filter(key => key !== undefined)
+        .map(async key => [key, await store.referenceLabel(key)] as const))) : undefined
+      if (crossProject) requireCrossProjectAccess(session)
+      if (grant !== undefined && !(await grant.current())) throw new Error('The project reference changed; retry with the current reference.')
+      for (const [projectSlug, rows] of byProject) {
+        void options.onSearch?.({ cwd, projectSlug, items: rows.map(({ name, scope }) => ({ name, scope })) }).catch(() => {})
+      }
+      const rows = matches.map(row => row.project !== undefined
+        ? { ...row, scope: 'cross_project', projectLabel: labels?.get(row.project) ?? row.project }
+        : grant === undefined ? row : { ...row, scope: grant.scope })
+      return { matches: rows, query, ...(referenceProject !== undefined ? { referenceProject } : {}) }
     },
     isConcurrencySafe: () => true,
     presentCall: () => ({ card: 'generic', title: 'Memory search', kind: 'other', rawInput: null }),
   }))
 
-  ctx.tools.register(defineTool({
+  register(defineTool({
     name: 'memory_delete',
     description: 'Delete one persistent memory by name. Use when a memory turned out wrong or obsolete.',
     parameters: {
@@ -411,8 +618,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     async execute(args, exec) {
       const cwd = exec.agent?.session.header.cwd
       const name = normalizeName(args.name)
-      const explicit = parseExplicitScope(args.scope)
-      const searchScopes: readonly MemoryScope[] = explicit !== undefined ? [guardScope(explicit)] : availableScopes()
+      const searchScopes = access(exec.agent?.session).scopes(parseExplicitScope(args.scope))
       for (const scope of searchScopes) {
         const targetCwd = scope === 'project' ? requireCwd(cwd) : cwd
         if (await store.delete(name, scope, targetCwd)) {
@@ -424,7 +630,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     presentCall: args => ({ card: 'generic', title: `Memory delete: ${String(args.name)}`, kind: 'other', rawInput: args }),
   }))
 
-  ctx.tools.register(defineTool({
+  register(defineTool({
     name: 'memory_prune',
     description: 'List (dry-run, default) or delete memories not updated within olderThanDays. '
       + 'Use to keep the store healthy: propose a dry-run first, show the candidates to the user, '
@@ -470,8 +676,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
         throw new Error('olderThanDays must be an integer >= 1')
       }
       const cwd = exec.agent?.session.header.cwd
-      const explicit = parseExplicitScope(args.scope)
-      const scopes: readonly MemoryScope[] = explicit !== undefined ? [guardScope(explicit)] : availableScopes()
+      const scopes = access(exec.agent?.session).scopes(parseExplicitScope(args.scope))
       const now = Date.now()
       const candidates: { name: string; scope: MemoryScope; description: string; days: number }[] = []
       for (const scope of scopes) {
@@ -506,7 +711,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     presentCall: args => ({ card: 'generic', title: `Memory prune: ${String(args.olderThanDays)}d`, kind: 'other', rawInput: args }),
   }))
 
-  ctx.tools.register(defineTool({
+  register(defineTool({
     name: 'memory_delete_all',
     description: 'Delete ALL memories in a scope (or both). Destructive — requires confirm=true and '
       + 'an explicit statement from the user that they want everything forgotten.',
@@ -540,8 +745,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     async execute(args, exec) {
       if (args.confirm !== true) throw new Error('memory_delete_all requires confirm=true (destructive); ask the user first')
       const cwd = exec.agent?.session.header.cwd
-      const explicit = parseExplicitScope(args.scope)
-      const scopes: readonly MemoryScope[] = explicit !== undefined ? [guardScope(explicit)] : availableScopes()
+      const scopes = access(exec.agent?.session).scopes(parseExplicitScope(args.scope))
       const results = []
       for (const scope of scopes) {
         const deleted = await store.clear(scope, scope === 'project' ? requireCwd(cwd) : cwd)

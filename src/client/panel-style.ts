@@ -16,6 +16,7 @@ export const PANEL_CSS = `
   --dam-green: #21654e;
   --dam-on-green: #fff;
   --dam-blue: #2e5a83;
+  --dam-on-blue: #fff;
   --dam-plum: #6e4887;
   --dam-on-plum: #fff;
   --dam-clay: #963f31;
@@ -33,6 +34,7 @@ export const PANEL_CSS = `
   --dam-green: #8cd7b4;
   --dam-on-green: #17352a;
   --dam-blue: #a3c7eb;
+  --dam-on-blue: #172c42;
   --dam-plum: #d0b1e7;
   --dam-on-plum: #271631;
   --dam-clay: #f4a391;
@@ -55,7 +57,7 @@ export const PANEL_CSS = `
 .dam-shell h3 { font-size: 13px; line-height: 1.45; font-weight: 620; }
 .dam-shell h4 { font-size: 12px; line-height: 1.45; font-weight: 620; }
 .dam-shell :is(button, input, textarea, select) { font: inherit; }
-.dam-shell :is(button, a, input, textarea, select, summary):focus-visible {
+.dam-shell :is(button, a, input, textarea, select, [tabindex="0"]):focus-visible {
   outline: 2px solid var(--dam-accent);
   outline-offset: 2px;
 }
@@ -344,18 +346,21 @@ export const PANEL_CSS = `
 .dam-editor textarea { resize: vertical; }
 .dam-empty { display: grid; justify-items: start; gap: 7px; min-height: 158px; padding: 27px 19px; border: 1px solid var(--dam-line); border-radius: 8px; }
 .dam-empty p { color: var(--dam-muted); }
-.dam-index-usage { margin-bottom: 12px; padding: 0 2px; }
-.dam-index-usage > summary, .dam-checklist > summary {
+.dam-index-usage {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 4px;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 8px 11px;
   min-height: 36px;
-  cursor: pointer;
-  list-style: none;
+  color: var(--dam-ink);
+  border: 1px solid var(--dam-line);
+  border-radius: 6px;
+  background: transparent;
+  text-align: start;
 }
-.dam-shell summary::-webkit-details-marker { display: none; }
-.dam-shell details[open] > summary > svg:last-child { transform: rotate(90deg); }
+.dam-index-usage:hover { background: var(--dam-hover); }
 .dam-index-label { flex: none; font-size: 12px; }
 .dam-index-size { font-size: 12px; white-space: nowrap; }
 .dam-index-meter {
@@ -369,11 +374,88 @@ export const PANEL_CSS = `
 .dam-index-meter i { height: 100%; background: var(--dam-accent); }
 .dam-index-meter i + i { background: var(--dam-line-strong); }
 .dam-index-meter[data-over] i:first-child { background: var(--dam-warn); }
-.dam-index-body { padding: 3px 4px 12px; display: grid; gap: 7px; }
-.dam-index-group { border-block-start: 1px solid var(--dam-line); padding: 7px 0; }
-.dam-index-group summary { color: var(--dam-ink); cursor: pointer; }
-.dam-index-group .dam-body { padding: 9px; background: var(--dam-soft); max-height: 220px; overflow: auto; }
-.dam-maintenance, .dam-activity, .dam-settings-form { display: grid; gap: 15px; }
+.dam-index-body { display: grid; gap: 9px; }
+.dam-index-body > button { justify-self: start; }
+.dam-index-preview { padding: 10px; background: var(--dam-soft); border-radius: 6px; max-block-size: min(54dvh, 600px); overflow: auto; }
+.dam-index-preview-button { margin-top: 8px; }
+.dam-history-button { margin: 0 0 12px; }
+.dam-history-date { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.dam-history-date input { min-height: 34px; max-width: 100%; padding: 4px 7px; border: 1px solid var(--dam-line-strong); border-radius: 6px; background: var(--dam-surface); color: var(--dam-ink); }
+.dam-shell .dam-history-result { margin-bottom: 12px; }
+.dam-history-issues { margin: 0 0 12px; padding: 8px 12px 8px 28px; border-inline-start: 2px solid var(--dam-warn); }
+.dam-history-version { display: grid; justify-items: start; gap: 8px; min-width: 0; padding: 8px 10px; }
+.dam-history-version .dam-evidence-box { width: 100%; margin: 0; }
+.dam-procedure-body { display: grid; gap: 8px; margin: 0; }
+.dam-procedure-body > div { padding: 8px 10px; border: 1px solid var(--dam-line); border-radius: 6px; }
+.dam-procedure-body dt { color: var(--dam-clay); font-weight: 600; }
+.dam-procedure-body dd { margin: 0; min-width: 0; }
+.dam-history-split .dam-split-option { flex-wrap: wrap; }
+.dam-library-utilities { display: flex; flex-wrap: wrap; gap: 7px; }
+.dam-library-utilities:not(:empty) { margin-bottom: 12px; }
+.dam-legacy-button { color: var(--dam-gold); }
+.dam-reference-button { color: var(--dam-blue); }
+.dam-reference-form, .dam-reference-fields label { display: grid; gap: 8px; min-width: 0; }
+.dam-reference-form { gap: 13px; }
+.dam-reference-form .dam-reference-allow {
+  background: var(--dam-blue);
+  border-color: var(--dam-blue);
+  color: var(--dam-on-blue);
+  font-weight: 600;
+}
+.dam-reference-form .dam-reference-allow:not(:disabled):hover {
+  background: color-mix(in srgb, var(--dam-blue) 94%, var(--dam-surface));
+}
+.dam-reference-form .dam-reference-allow:disabled {
+  background: var(--dam-soft);
+  border-color: var(--dam-line);
+  color: var(--dam-ink);
+  opacity: 1;
+}
+.dam-reference-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.dam-reference-fields .dam-select { width: 100%; max-width: none; min-width: 0; }
+.dam-session-memory-picker { display: grid; gap: 7px; min-width: 0; }
+.dam-session-memory-picker .dam-select { width: 100%; min-width: 0; max-width: none; }
+.dam-session-memory-modes { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.dam-session-memory-modes label {
+  display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; border: 1px solid var(--dam-line);
+  border-radius: 6px; cursor: pointer;
+}
+.dam-session-memory-modes label:has(:checked) { border-color: var(--dam-accent); background: var(--dam-selected); }
+.dam-session-memory-modes:disabled label { cursor: default; }
+.dam-session-memory-modes input { margin: 0; accent-color: var(--dam-accent); }
+.dam-session-memory-modes small { display: block; }
+.dam-split { display: grid; grid-template-columns: minmax(165px, .29fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.dam-split-nav {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid var(--dam-line);
+  border-radius: 8px;
+  background: var(--dam-surface);
+}
+.dam-split-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 37px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dam-ink);
+  text-align: start;
+}
+.dam-split-option > :first-child { overflow-wrap: anywhere; }
+.dam-split-option:hover { background: var(--dam-hover); }
+.dam-split-option[aria-pressed="true"] {
+  background: var(--dam-selected);
+  border-color: var(--dam-line);
+  box-shadow: inset 2px 0 var(--dam-split-accent, var(--dam-accent));
+  font-weight: 600;
+}
+.dam-activity, .dam-settings-form { display: grid; gap: 15px; }
 .dam-audit-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 .dam-audit-toolbar .dam-select { max-width: min(100%, 560px); }
 .dam-audit-run { padding: 0 16px 12px; }
@@ -394,17 +476,20 @@ export const PANEL_CSS = `
 .dam-review-main { display: grid; gap: 1px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dam-review-name { font-weight: 560; }
 .dam-review-main code { color: var(--dam-muted); font-size: 11px; }
-.dam-maintenance-checks { border: 1px solid var(--dam-line); border-radius: 8px; background: var(--dam-surface); }
-.dam-checklist + .dam-checklist { border-block-start: 1px solid var(--dam-line); }
-.dam-checklist > summary { padding-inline: 16px; }
-.dam-checklist > summary span:first-child { flex: 1; font-weight: 550; }
-.dam-checklist > summary:hover { background: var(--dam-hover); }
+.dam-maintenance { --dam-split-accent: var(--dam-clay); }
+.dam-maintenance-content { min-width: 0; }
+.dam-maintenance-content .dam-review-list { max-block-size: min(60dvh, 600px); overflow: auto; scrollbar-width: thin; }
+.dam-activity-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  border-block-start: 1px solid var(--dam-line);
+}
 .dam-chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .dam-legend-limit, .dam-legend-excluded { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--dam-muted); font-size: 11px; }
 .dam-legend-limit::before { content: ''; width: 16px; border-block-start: 1px dashed var(--dam-plum); }
 .dam-legend-excluded::before { content: ''; width: 10px; height: 8px; background: var(--dam-chart-cut); border-radius: 2px; }
 .dam-chart-scroll { min-width: 0; overflow-x: auto; scrollbar-width: thin; padding-block: 3px 4px; }
-.dam-chart { margin: 3px 16px 10px; display: grid; grid-template-columns: 49px minmax(0, 1fr); column-gap: 8px; }
+.dam-chart { margin: 13px 16px; min-width: 0; align-self: start; display: grid; grid-template-columns: 49px minmax(0, 1fr); column-gap: 8px; }
 .dam-chart-axes { display: flex; flex-direction: column; align-items: end; justify-content: space-between; block-size: 142px; padding-block: 3px 1px; color: var(--dam-muted); font-size: 10px; }
 .dam-chart-plot { position: relative; height: 139px; border-block-end: 1px solid var(--dam-line-strong); }
 .dam-chart-mid, .dam-chart-limit { position: absolute; inset-inline: 0; border-block-start: 1px solid var(--dam-line); pointer-events: none; }
@@ -438,7 +523,16 @@ export const PANEL_CSS = `
   color: var(--dam-muted);
   font-size: 10.5px;
 }
-.dam-event { min-width: 0; padding: 12px 16px 15px; border-block-start: 1px solid var(--dam-line); }
+.dam-event {
+  min-width: 0;
+  padding: 12px 16px 15px;
+  border-inline-start: 1px solid var(--dam-line);
+  max-block-size: min(52dvh, 430px);
+  overflow: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+}
+.dam-event:focus-visible { outline-offset: -3px; }
 .dam-event-head { align-items: start; flex-wrap: wrap; }
 .dam-event-head > div { min-width: 0; }
 .dam-event-head time { font-size: 11px; color: var(--dam-muted); }
@@ -452,10 +546,11 @@ export const PANEL_CSS = `
 .dam-event [data-result="excluded"] :is(h4, dd) { color: var(--dam-clay); }
 .dam-event-content ul { margin: 4px 0 0; padding-inline-start: 17px; font-size: 11.5px; overflow-wrap: anywhere; }
 .dam-audit-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
-.dam-table-scroll { overflow-x: auto; }
+.dam-table-scroll { max-block-size: 390px; overflow: auto; scrollbar-width: thin; }
 .dam-data-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .dam-data-table tr > * { padding: 7px 9px; text-align: right; border-block-start: 1px solid var(--dam-line); }
 .dam-data-table thead { color: var(--dam-muted); background: var(--dam-soft); font-size: 11.5px; }
+.dam-data-table thead th { position: sticky; top: 0; background: var(--dam-soft); z-index: 1; }
 .dam-data-table tr > :first-child { width: 49%; padding-inline-start: 16px; text-align: left; }
 .dam-data-table tr > :last-child { padding-inline-end: 16px; }
 .dam-data-table tbody th { font-weight: 500; }
@@ -514,6 +609,7 @@ export const PANEL_CSS = `
   overscroll-behavior: contain;
 }
 .dam-dialog::backdrop { background: rgb(16 25 38 / 49%); }
+.dam-dialog-wide { width: min(880px, calc(100vw - 30px)); }
 .dam-dialog-head, .dam-dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 15px; }
 .dam-dialog-head { border-block-end: 1px solid var(--dam-line); }
 .dam-dialog-actions { justify-content: flex-end; border-block-start: 1px solid var(--dam-line); }
@@ -528,12 +624,17 @@ export const PANEL_CSS = `
 .dam-import-option { margin-top: 7px; }
 
 @container (max-width: 790px) {
+  .dam-audit-tables { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 670px) {
   .dam-library-grid { display: block; min-height: 0; }
   .dam-record-list { border: 0; }
   .dam-inspector { position: static; max-height: none; }
   .dam-library-grid[data-detail="closed"] .dam-inspector, .dam-library-grid[data-detail="open"] .dam-record-list { display: none; }
   .dam-back { display: inline-flex; }
-  .dam-audit-tables { grid-template-columns: minmax(0, 1fr); }
+  .dam-maintenance, .dam-activity-split { grid-template-columns: minmax(0, 1fr); }
+  .dam-maintenance .dam-split-nav { display: flex; flex-wrap: wrap; }
+  .dam-event { border-inline-start: 0; border-block-start: 1px solid var(--dam-line); }
 }
 @container (max-width: 500px) {
   .dam-shell { padding-block-start: 16px; }
@@ -545,7 +646,7 @@ export const PANEL_CSS = `
   .dam-record-group-head { padding-inline: 10px; }
   .dam-group-caption { font-size: 10px; }
   .dam-inspector { padding: 13px; }
-  .dam-index-usage > summary { flex-wrap: wrap; gap: 5px 10px; }
+  .dam-index-usage { flex-wrap: wrap; gap: 5px 10px; }
   .dam-index-meter { flex-basis: 100%; order: 2; }
   .dam-index-label { flex: 1; }
   .dam-section-head, .dam-review-list > li { padding-inline: 11px; }
@@ -554,5 +655,9 @@ export const PANEL_CSS = `
   .dam-chart figcaption > :nth-child(2) { flex-basis: 100%; order: 1; }
   .dam-setting-row { grid-template-columns: minmax(0, 1fr); gap: 7px; }
   .dam-event-content { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 570px) {
+  .dam-index-split, .dam-history-split, .dam-reference-fields { grid-template-columns: minmax(0, 1fr); }
+  :is(.dam-index-split, .dam-history-split) .dam-split-nav { display: flex; flex-wrap: wrap; }
 }
 `

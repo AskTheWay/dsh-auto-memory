@@ -9,7 +9,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MemoryStore, projectKey, serializeMemory } from '../src/store.ts'
+import { MemoryStore, legacyProjectKey, projectKey, serializeMemory } from '../src/store.ts'
 import type { Config } from '../src/index.ts'
 import { indexByteBudget, renderMemoryIndexDetail } from '../src/prompt.ts'
 import {
@@ -47,6 +47,17 @@ it('同名同内容的跨层行各自消耗预算，旧记录保留未知作用�
     { name: 'shared', scope: 'project', slug: projectKey(cwd), injectedCount: 1, truncatedCount: 0 },
   ])
   expect(stats.timeline[1]).toMatchObject({ budget: config.maxBytes, frozen: false, items: expect.arrayContaining(sample.items) })
+})
+
+it('新版审计保留实际目录身份，旧版日志继续归在旧目录', async () => {
+  const cwd = '/project-scope'
+  const event = { ts: 1, sessionId: 'legacy', cwd, injected: ['build'], truncated: [], bytes: 10,
+    items: [{ name: 'build', scope: 'project' as const, included: true }] }
+  await appendAudit(base, event)
+  await appendAudit(base, { ...event, ts: 2, sessionId: 'current', projectSlug: projectKey(cwd) })
+  const stats = aggregateAudit(await readAudit(base))
+  expect(stats.timeline.map(entry => entry.projectSlug)).toEqual([legacyProjectKey(cwd), projectKey(cwd)])
+  expect(stats.scopedMemories.map(entry => entry.slug)).toEqual([legacyProjectKey(cwd), projectKey(cwd)])
 })
 
 it('相同注入集合在首条用户消息定格后仍记录其快照阶段', async () => {

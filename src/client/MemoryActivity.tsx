@@ -7,7 +7,7 @@ import { formatBytes, formatDate, groupName, workspaceName, type AuditEntry, typ
 type Navigation = { onLocate: (target: MemoryTarget) => void; canLocate: (target: MemoryTarget) => boolean }
 type ViewProps = Navigation & { t: Translate; stats: AuditStats; groups: PanelGroup[]; budget: number; active: boolean }
 type ActivityProps = ViewProps & { loadWorkspace: MemoryFace['auditStats'] }
-type SortKey = 'injected' | 'truncated' | 'reads'
+type SortKey = 'injected' | 'truncated' | 'shown' | 'reads'
 type WorkspaceResult = { cwd: string; source: AuditStats; data: AuditStats | null }
 
 const outcomeLabels = {
@@ -70,6 +70,7 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
   const [showAllMemories, setShowAllMemories] = useState(false)
   const [showAllProjects, setShowAllProjects] = useState(false)
   const chartRef = useRef<HTMLDivElement>(null)
+  const eventRef = useRef<HTMLElement>(null)
   const firstIndex = Math.max(0, stats.timeline.length - 24)
   const recent = stats.timeline.slice(firstIndex).map((record, index) => ({ record, key: JSON.stringify([record.ts, record.sessionId, record.cwd, firstIndex + index]) }))
   const selected = recent.find(row => row.key === selectedKey) ?? recent.at(-1)
@@ -87,11 +88,19 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
     if (button.right > bounds.right) chart.scrollLeft += button.right - bounds.right + 4
   }, [active, selected?.key])
 
+  useEffect(() => {
+    if (eventRef.current) eventRef.current.scrollTop = 0
+  }, [selected?.key])
+
   const memoryRows = useMemo(() => {
     const known = stats.scopedMemories ?? stats.memories.map(record => ({ name: record.name, scope: 'unknown', injectedCount: record.injectedCount, truncatedCount: record.truncatedCount ?? 0 }))
-    const rows = new Map<string, { target: MemoryTarget; injected: number; truncated: number; reads?: number }>(known.map(record => [
+    const rows = new Map<string, { target: MemoryTarget; injected: number; truncated: number; shown?: number; reads?: number }>(known.map(record => [
       memoryIdentity(record), { target: record, injected: record.injectedCount, truncated: record.truncatedCount },
     ]))
+    for (const target of stats.searchShown ?? []) {
+      const key = memoryIdentity(target)
+      rows.set(key, { injected: 0, truncated: 0, ...rows.get(key), target, shown: target.shown })
+    }
     for (const group of groups) {
       if (stats.projectSlug === null) break // 旧日志没有工作区，无法归因到任何现存条目。
       if (stats.projectSlug !== undefined && group.scope === 'project' && group.slug !== stats.projectSlug) continue
@@ -99,11 +108,11 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
         const target = { scope: group.scope, slug: group.slug, name: memory.name }
         const key = memoryIdentity(target)
         const previous = rows.get(key)
-        if (previous || memory.reads > 0) rows.set(key, { target, injected: previous?.injected ?? 0, truncated: previous?.truncated ?? 0, reads: memory.reads })
+        if (previous || memory.reads > 0) rows.set(key, { injected: 0, truncated: 0, ...previous, target, reads: memory.reads })
       }
     }
     return [...rows.values()].sort((a, b) => (b[sortBy] ?? -1) - (a[sortBy] ?? -1) || a.target.name.localeCompare(b.target.name))
-  }, [stats.memories, stats.scopedMemories, stats.projectSlug, groups, sortBy])
+  }, [stats.memories, stats.scopedMemories, stats.searchShown, stats.projectSlug, groups, sortBy])
 
   const scopeLabel = (target: MemoryTarget): string => {
     if (target.scope === 'unknown') return t('auditScopeUnknown')
@@ -125,7 +134,7 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
           {budget > 0 && <span className="dam-legend-limit">{t('indexLimit')} {formatBytes(budget)}</span>}
         </div>}
       </div>
-      {recent.length === 0 ? <div className="dam-empty dam-empty-inline"><h3>{t('auditEmpty')}</h3><p>{t('auditEmptyHint')}</p></div> : <>
+      {recent.length === 0 ? <div className="dam-empty dam-empty-inline"><h3>{t('auditEmpty')}</h3><p>{t('auditEmptyHint')}</p></div> : <div className="dam-activity-split">
         <figure className="dam-chart" aria-label={t('auditLatest', { n: recent.length })}>
           <div className="dam-chart-axes" aria-hidden="true"><span>{formatBytes(max)}</span><span>{formatBytes(Math.round(max / 2))}</span><span>0</span></div>
           <div className="dam-chart-scroll" ref={chartRef}>
@@ -154,9 +163,9 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
           </div>
           <figcaption><span>{formatDate(recent[0]!.record.ts)}</span><span>{t('auditLatest', { n: recent.length })}</span><span>{formatDate(recent.at(-1)!.record.ts)}</span></figcaption>
         </figure>
-        {selected && <article className="dam-event" aria-live="polite">
+        {selected && <article className="dam-event" ref={eventRef} aria-live="polite" aria-labelledby="dam-event-title" tabIndex={0}>
           <div className="dam-event-head">
-            <div><h3 className="dam-ellipsize" title={selected.record.cwd}>{workspaceName(selected.record.cwd) || t('auditUnknownWorkspace')}</h3>
+            <div><h3 id="dam-event-title" className="dam-ellipsize" title={selected.record.cwd}>{workspaceName(selected.record.cwd) || t('auditUnknownWorkspace')}</h3>
               <time dateTime={new Date(selected.record.ts).toISOString()}>{formatDate(selected.record.ts)}</time>
               {selected.record.sessionId && <p className="dam-event-session dam-note">{t('auditSession')} <code>{selected.record.sessionId}</code></p>}
             </div>
@@ -176,7 +185,7 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
               scopeLabel={scopeLabel} renderTarget={renderTarget} />
           </div> : <p className="dam-note">{t('auditEventNoNames')}</p>}
         </article>}
-      </>}
+      </div>}
     </section>
 
     {stats.consolidationEnabled !== undefined && <section className="dam-surface">
@@ -194,12 +203,12 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
       {memoryRows.length > 0 && <section className="dam-surface">
         <header className="dam-section-head"><div><h2>{t('auditByMemory')}</h2><p className="dam-note">{t('auditComparisonNote')}</p></div></header>
         <div className="dam-table-scroll"><table className="dam-data-table">
-          <thead><tr><th scope="col">{t('memoryName')}</th>{([['injected', 'statsProjectInjections'], ['truncated', 'auditTruncated'], ['reads', 'memoryReads']] as const).map(([key, label]) =>
+          <thead><tr><th scope="col">{t('memoryName')}</th>{([['injected', 'statsProjectInjections'], ['truncated', 'auditTruncated'], ['shown', 'memoryShown'], ['reads', 'memoryReads']] as const).map(([key, label]) =>
             <th scope="col" key={key} aria-sort={sortBy === key ? 'descending' : 'none'}><button className="dam-column-sort" type="button" onClick={() => { setSortBy(key) }}>
               {t(label)}{sortBy === key && <span aria-hidden="true">↓</span>}</button></th>)}</tr></thead>
           <tbody>{(showAllMemories ? memoryRows : memoryRows.slice(0, 8)).map(row => <tr key={memoryIdentity(row.target)}>
             <th scope="row">{renderTarget(row.target)}<span className="dam-note">{scopeLabel(row.target)}</span></th>
-            <td>{row.injected}</td><td>{row.truncated}</td><td>{row.reads ?? '—'}</td>
+            <td>{row.injected}</td><td>{row.truncated}</td><td>{row.shown ?? (stats.searchShown !== undefined && row.target.scope !== 'unknown' ? 0 : '—')}</td><td>{row.reads ?? '—'}</td>
           </tr>)}</tbody>
         </table></div>
         {memoryRows.length > 8 && <button type="button" className="dam-btn dam-btn-quiet dam-more" aria-expanded={showAllMemories} onClick={() => { setShowAllMemories(v => !v) }}>

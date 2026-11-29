@@ -13,17 +13,21 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { WorktreeReferences } from './worktree-references.ts'
+import { isSessionMemoryMode, type SessionMemoryModes } from './session-memory.ts'
 // 类型:Connection 服务(fetch 路由注册面)
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
-import { MemoryStore, INDEX_FILENAME, isStale, isExpired, isAging, memoryScore, parseMemory, projectKey } from './store.ts'
+import { MemoryStore, INDEX_FILENAME, isStale, isExpired, isAging, memoryScore, parseMemory, projectKey, isProjectKey, readProjectCwd } from './store.ts'
 import { normalizeName } from './store.ts'
 import { descriptionSimilarity } from './matching.ts'
 import { LIBRARY_QUERY_LIMIT, searchLibrary } from './recall.ts'
+import { isMemoryTimestamp } from './memory-history.ts'
 import { scanClaudeMemory, annotateClaudeImport, runClaudeImport, revokeClaudeImports } from './import-claude.ts'
 import type { ImportTarget } from './import-claude.ts'
-import { readAuditLog, aggregateAudit } from './audit.ts'
+import { readAuditLog, aggregateAudit, readSearchExposure } from './audit.ts'
 import { loadSettings, applySettings, SETTABLE_FIELDS } from './settings.ts'
 import type { SettableField, SettingsOverrides } from './settings.ts'
 import { renderAgentsExport, trustedForExport } from './export-agents.ts'
@@ -36,6 +40,7 @@ import { USER_SCOPE_DIR } from './types.ts'
 /** 面板条目(浏览器可见的字段子集)。 */
 export interface PanelMemory {
   name: string
+  procedure?: true
   title?: string
   description: string
   type: MemoryType
@@ -51,6 +56,7 @@ export interface PanelMemory {
   aging: boolean
   /** 有效期(epoch ms;缺省 = 永久)。 */
   validUntilMs?: number
+  validFromMs?: number
   /** 可信状态(缺省 = 信任态;disputed/superseded 不注入)。 */
   status?: MemoryStatus
   /** #19 谱系:本条被哪条记忆取代(仅 superseded 态;面板跳转后继)。 */
@@ -62,6 +68,7 @@ export interface PanelMemory {
   /** 创建时间(体检的年龄计算/面板 tooltip)。 */
   createdMs?: number
   reads: number
+  legacyReads?: number
   updatedMs?: number
   bytes: number
   /** 导入溯源(仅来源种类;完整 slug/file 不回显给浏览器)。 */
@@ -76,6 +83,8 @@ export interface PanelGroup {
   slug: string
   /** 该组是否对应当前会话的工作区(可执行写/删操作)。 */
   current?: boolean
+  legacy?: boolean
+  workspaceCwd?: string
   memories: PanelMemory[]
   indexBytes: number
   indexText: string | null
@@ -138,6 +147,7 @@ async function readGroup(
       ...(record.title !== undefined ? { title: record.title } : {}),
       description: record.description,
       type: record.type,
+      ...(record.procedure === true ? { procedure: true } : {}),
       pinned: record.pinned === true,
       disabled: record.disabled === true,
       stale: isStale(record, staleAfterDays(), now),
@@ -145,12 +155,14 @@ async function readGroup(
       expired: isExpired(record, now),
       aging: isAging(record, now),
       ...(record.validUntil !== undefined ? { validUntilMs: record.validUntil } : {}),
+      ...(record.validFrom !== undefined ? { validFromMs: record.validFrom } : {}),
       ...(record.status !== undefined ? { status: record.status } : {}),
       ...(record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),
       ...(record.supersedes !== undefined ? { supersedes: record.supersedes } : {}),
       ...(record.evidence !== undefined ? { evidence: record.evidence } : {}),
       ...(record.createdMs !== undefined ? { createdMs: record.createdMs } : {}),
       reads: record.reads ?? 0,
+      ...(record.legacyReads !== undefined ? { legacyReads: record.legacyReads } : {}),
       ...(record.updatedMs !== undefined ? { updatedMs: record.updatedMs } : {}),
       ...(record.origin !== undefined ? { importedFrom: record.origin.kind } : {}),
       bytes,
@@ -178,13 +190,13 @@ async function scanAllRecords(rootDir: string): Promise<Array<{ record: MemoryRe
     }
   }
   await scanDir(join(rootDir, USER_SCOPE_DIR), 'user', USER_SCOPE_DIR)
-  let entries: string[] = []
+  let entries
   try {
-    entries = await fsp.readdir(rootDir)
+    entries = await fsp.readdir(rootDir, { withFileTypes: true })
   } catch { return out }
-  for (const entry of entries.sort()) {
-    if (!entry.startsWith('--') || !entry.endsWith('--') || entry === USER_SCOPE_DIR) continue
-    await scanDir(join(rootDir, entry), 'project', entry)
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() || !isProjectKey(entry.name)) continue
+    await scanDir(join(rootDir, entry.name), 'project', entry.name)
   }
   return out
 }
@@ -269,16 +281,21 @@ export async function scanGroups(rootDir: string, staleAfterDays: number | (() =
   const stale = typeof staleAfterDays === 'number' ? () => staleAfterDays : staleAfterDays
   const now = Date.now()
   const groups: PanelGroup[] = [await readGroup(join(rootDir, USER_SCOPE_DIR), 'user', USER_SCOPE_DIR, stale, now)]
-  let entries: string[]
+  let entries
   try {
-    entries = await fsp.readdir(rootDir)
+    entries = await fsp.readdir(rootDir, { withFileTypes: true })
   } catch {
     return groups
   }
-  for (const entry of entries.sort()) {
-    if (!entry.startsWith('--') || !entry.endsWith('--')) continue
-    if (entry === USER_SCOPE_DIR) continue
-    groups.push(await readGroup(join(rootDir, entry), 'project', entry, stale, now))
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() || !entry.name.startsWith('--') || !entry.name.endsWith('--')) continue
+    const group = await readGroup(join(rootDir, entry.name), 'project', entry.name, stale, now)
+    if (!isProjectKey(entry.name)) group.legacy = true
+    else {
+      const workspaceCwd = await readProjectCwd(rootDir, entry.name)
+      if (workspaceCwd !== undefined) group.workspaceCwd = workspaceCwd
+    }
+    groups.push(group)
   }
   return groups.filter(group => group.memories.length > 0 || group.indexText !== null)
 }
@@ -313,6 +330,8 @@ export function registerMemoryApi(
   // 1.4.0:profile 声明的原始值(live 的回退源)——单字段"重置回 profile
   // 默认"时从这里恢复(config.set 的 null 语义)
   profileDefaults: Record<string, unknown>,
+  sessionModes?: SessionMemoryModes,
+  worktrees?: WorktreeReferences,
 ): void {
   const connection = ctx.get('connection')
   if (connection === undefined) return // 非 web 组合:面板不存在,不注册
@@ -411,7 +430,85 @@ export function registerMemoryApi(
       }
       // budgetBytes = 索引净预算(已扣写入指导/协议壳);面板用量条与注入同一口径
       // claudeImportPending = watcher 的 Claude 可同步条数(-1 未知时不显示提示)
-      return json({ groups, maxBytes: config.maxBytes, budgetBytes: indexByteBudget(config.maxBytes), claudeImportPending: claudePending })
+      const legacyProject = cwd ? await store.legacyProject(cwd).catch(() => null) : null
+      return json({ groups, maxBytes: config.maxBytes, budgetBytes: indexByteBudget(config.maxBytes),
+        claudeImportPending: claudePending, legacyProject, effectiveTimeEditing: true,
+        sessionMemoryModes: sessionModes !== undefined, worktreeReferences: worktrees !== undefined })
+    },
+  })
+
+  connection.fetch.register({
+    path: `${BASE}/project.legacy.adopt`, methods: ['POST'], requestBody: 'buffered',
+    fetch: async request => {
+      let input: unknown
+      try { input = await request.json() } catch { return json({ error: 'invalid JSON' }, 400) }
+      if (input === null || typeof input !== 'object' || Array.isArray(input)) return json({ error: 'invalid adoption request' }, 400)
+      const { cwd, slug, confirmed } = input as Record<string, unknown>
+      if (typeof cwd !== 'string' || cwd.trim().length === 0 || typeof slug !== 'string' || confirmed !== true) {
+        return json({ error: 'workspace, legacy directory and confirmation required' }, 400)
+      }
+      try {
+        return json(await store.adoptLegacyProject(cwd, slug))
+      } catch (error) {
+        return json({ error: String(error) }, 409)
+      }
+    },
+  })
+
+  connection.fetch.register({
+    path: `${BASE}/session.memory-mode`, methods: ['GET', 'POST'], requestBody: 'buffered',
+    fetch: async request => {
+      if (sessionModes === undefined) return json({ error: 'session memory modes unavailable' }, 503)
+      const id = new URL(request.url).searchParams.get('sessionId') as SessionId | null
+      if (!id || id.length > 128) return json({ error: 'session required' }, 400)
+      let requested: unknown
+      if (request.method === 'POST') {
+        let body: unknown
+        try { body = await request.json() } catch { return json({ error: 'invalid JSON' }, 400) }
+        requested = typeof body === 'object' && body !== null && 'mode' in body ? body.mode : undefined
+        if (!isSessionMemoryMode(requested)) return json({ error: 'invalid memory mode' }, 400)
+      }
+      const session = ctx.get('sessions')?.get(id)
+      if (!session?.header.cwd) return json({ error: 'session must be open' }, 404)
+      const agents = ctx.get('agents')
+      const turns = agents?.turnBoundaryOf?.(session)
+      const busy = agents?.get(id)?.status === 'running' || (turns !== undefined && (turns.lastTurn > 0 || turns.openTurnStartSeq !== null))
+      const editable = sessionModes.editable(session, busy)
+      if (isSessionMemoryMode(requested)) {
+        if (!editable) return json({ error: 'mode locked' }, 409)
+        try {
+          sessionModes.set(session, requested, busy)
+        } catch {
+          return json({ error: 'could not persist memory mode' }, 500)
+        }
+      }
+      return json({ mode: sessionModes.mode(session), editable })
+    },
+  })
+
+  connection.fetch.register({
+    path: `${BASE}/project.worktree-reference`, methods: ['GET', 'POST'], requestBody: 'buffered',
+    fetch: async request => {
+      if (worktrees === undefined) return json({ error: 'worktree references unavailable' }, 503)
+      const id = new URL(request.url).searchParams.get('sessionId') as SessionId | null
+      if (!id || id.length > 128) return json({ error: 'session required' }, 400)
+      const sessions = ctx.get('sessions')
+      const session = sessions?.get(id)
+      const cwd = session?.header.cwd
+      if (!session || !cwd) return json({ error: 'receiving session must be open' }, 404)
+      const defaultMode = () => (sessionModes?.mode(session) ?? 'default') === 'default'
+      if (request.method === 'GET') return json({ ...await worktrees.status(cwd, request.signal), canLink: defaultMode() })
+
+      let input: unknown
+      try { input = await request.json() } catch { return json({ error: 'invalid JSON' }, 400) }
+      if (input === null || typeof input !== 'object' || !('source' in input)) return json({ error: 'invalid reference' }, 400)
+      const source = input.source
+      if (source !== null && (typeof source !== 'string' || !isProjectKey(source))) return json({ error: 'invalid source' }, 400)
+      if (source !== null && !defaultMode()) return json({ error: 'worktree reference requires default session memory mode' }, 409)
+      try {
+        await worktrees.set(cwd, source, request.signal, () => sessions?.get(id) === session && (source === null || defaultMode()))
+        return json({ source })
+      } catch (error) { return json({ error: String(error) }, 409) }
     },
   })
 
@@ -466,6 +563,7 @@ export function registerMemoryApi(
           supersedes?: string
           /** 有效期(1.6.0):epoch ms;0 = 清除(永久);缺省 = 不变(继承) */
           validUntilMs?: number
+          validFromMs?: number
         }
         const cwd = body.scope === 'project' ? body.cwd : undefined
         if (body.scope === 'project' && (cwd === undefined || cwd.length === 0)) {
@@ -483,6 +581,12 @@ export function registerMemoryApi(
         if (body.status !== undefined && body.status !== 'candidate' && body.status !== 'verified' && body.status !== 'disputed' && body.status !== 'superseded') {
           return json({ error: 'invalid status' }, 400)
         }
+        if (body.validFromMs !== undefined && body.validFromMs !== 0 && !isMemoryTimestamp(body.validFromMs)) {
+          return json({ error: 'invalid effective time' }, 400)
+        }
+        if (body.supersedes !== undefined && typeof body.supersedes !== 'string') {
+          return json({ error: 'invalid predecessor' }, 400)
+        }
         await store.write({
           name,
           title: typeof body.title === 'string' && body.title.trim().length > 0 ? body.title.trim().slice(0, 80) : undefined,
@@ -492,11 +596,10 @@ export function registerMemoryApi(
           ...(body.disabled !== undefined ? { disabled: body.disabled } : {}),
           // 可信状态双向透传(1.0.0):面板 verify/dispute 是唯一的状态流转入口
           ...(body.status !== undefined ? { status: body.status } : {}),
-        // 谱系字段双向透传(#19):面板 restore 需能显式清 supersedes(空串=
-        // 清除,断链两侧同步;undefined=不改)
-        ...(body.supersedes !== undefined ? { supersedes: body.supersedes.length > 0 ? body.supersedes : undefined } : {}),
+          ...(body.supersedes !== undefined ? { supersedes: body.supersedes } : {}),
           // 有效期(1.6.0):透传 epoch;0 = 清除哨兵(store 侧统一语义)
           ...(body.validUntilMs !== undefined ? { validUntil: body.validUntilMs } : {}),
+          ...(body.validFromMs !== undefined ? { validFrom: body.validFromMs } : {}),
           description: body.description.trim().slice(0, 160),
           type: body.type,
           body: typeof body.body === 'string' ? body.body.slice(0, 2000) : '',
@@ -576,7 +679,7 @@ export function registerMemoryApi(
     fetch: async request => {
       const selected = new URL(request.url).searchParams.get('cwd')
       const inWorkspace = (event: { cwd: string }): boolean => selected === null || (event.cwd || 'unknown') === selected
-      const log = await readAuditLog(rootDir)
+      const [log, search] = await Promise.all([readAuditLog(rootDir), readSearchExposure(rootDir, selected)])
       const latestConsolidation = log.consolidation.filter(inWorkspace).reduce<(typeof log.consolidation)[number] | null>(
         (latest, run) => latest === null || run.ts >= latest.ts ? run : latest, null)
       return json({
@@ -584,7 +687,8 @@ export function registerMemoryApi(
         projectSlug: selected === null ? undefined : selected === 'unknown' ? null : projectKey(selected),
         consolidation: latestConsolidation,
         consolidationEnabled: config.autoSummarize === true,
-        workspaces: [...new Set([...log.injections, ...log.consolidation].map(event => event.cwd || 'unknown'))].sort(),
+        searchShown: search.rows,
+        workspaces: [...new Set([...search.workspaces, ...[...log.injections, ...log.consolidation].map(event => event.cwd || 'unknown')])].sort(),
       })
     },
   })
@@ -634,12 +738,14 @@ export function registerMemoryApi(
         const targetsRecords = names.map(t => byName.get(t)!)
         if (targetsRecords.some(r => r.status === 'superseded' || r.status === 'disputed')) return json({ error: 'target superseded/disputed' }, 409)
         if (proposal.kind === 'merge') {
+          if (targetsRecords.some(record => record.procedure === true)) return json({ error: 'procedures require separate review' }, 409)
           const targets = targetsRecords
           const keeper = targets[0]!
           // 合并正文 = 各 body 以分隔拼接;reads 取和;其余保留 keeper 的字段;
           // 被合并者转 superseded+supersededBy(谱系可追溯,恢复可用)
           const mergedBody = targets.map(t => `## ${t.name}\n${t.body}`).join('\n\n')
           const mergedReads = targets.reduce((s, t) => s + (t.reads ?? 0), 0)
+          const legacyReads = targets.reduce((s, t) => s + (t.legacyReads ?? 0), 0)
           await store.write({
             name: keeper.name,
             title: keeper.title,
@@ -648,7 +754,8 @@ export function registerMemoryApi(
             body: mergedBody.slice(0, 2000),
             pinned: keeper.pinned,
             disabled: false, // merge 显式复活(审查:继承 existing.disabled 会让合并体永不注入)
-            ...(mergedReads > 0 ? { reads: mergedReads, lastReadMs: targets.reduce((m, t) => Math.max(m, t.lastReadMs ?? t.updatedMs ?? 0), 0) || undefined } : {}),
+            ...(mergedReads > 0 ? { reads: mergedReads, lastReadMs: targets.reduce((m, t) => Math.max(m, t.lastReadMs ?? 0), 0) || undefined } : {}),
+            ...(legacyReads > 0 ? { legacyReads, legacyLastReadMs: targets.reduce((m, t) => Math.max(m, t.legacyLastReadMs ?? 0), 0) || undefined } : {}),
           }, keeper.scope, keeper.scope === 'project' ? body.cwd : undefined)
           for (const t of targets.slice(1)) {
             await store.write({

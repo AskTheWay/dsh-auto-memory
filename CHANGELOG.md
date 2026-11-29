@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 the [GitHub Releases](https://github.com/AskTheWay/dsh-auto-memory/releases)
 page (generated from this file at publish time).
 
+## [Unreleased]
+
+### Changed
+
+- Evaluation entry points now use task names. Current budget checks use the product’s 16 KiB default, and live model smoke is limited to eight requests on fixed synthetic fixtures. Earlier results are kept in the evaluation archive.
+- Project memory uses a versioned key derived from the full normalized workspace path. In Memory Library, confirm ownership of a matching legacy directory to copy its records into the current workspace. The original Markdown and existing destination records are preserved. New audit events store the actual project key.
+- `memory_read` now includes the saved source session ID and excerpt when evidence is available.
+- `memory_read` accepts `includeSourceContext` to look up a bounded, redacted window in the saved source session through DSH's optional persistence service. Full source lookup is limited to the receiving workspace.
+- `memory_search(currentOnly: true)` excludes superseded, disputed, disabled and expired records before ranking. Maintenance replay on DSH's native tools and JSONL archives measures stale reads and source coverage.
+- Search results and explicit reads now have separate counters. The old combined count is retained as `legacyReads`. Only explicit reads update ranking and staleness signals.
+- Agents can use the read-only `cross_project` scope to find examples from other workspaces on demand in default memory mode. Results include the source project ID for follow-up reads. Automatic injection and ordinary searches use the current project and enabled user memory.
+- Session memory modes can be saved before the first turn. Workspace-only mode limits this plugin to the current workspace. Disabled mode skips injection, tools, and consolidation. Resuming the same session retains its mode, and managed subagents inherit it.
+- Memory Library can persist a one-way read-only link to another registered worktree of the same local Git repository. Default-mode sessions use `scope: "worktree"` for explicit searches and reads from that source.
+- Structured feedback procedures capture preconditions, steps, verification, and source. Memory Library reviews the exact saved version before Agent reuse, and `memory_search(procedureOnly: true)` returns eligible procedures.
+- Version history in Memory Library and `memory_read(includeHistory: true)` shows linked records, source evidence, expiry, and broken or conflicting links within the selected scope.
+- Memory Library accepts a user-confirmed effective time. The version history dialog and `memory_read(at: "2024-04-02T09:00+08:00")` find the saved version for a specific past instant and report gaps, uncertain dates, and disputed versions.
+- Consolidation saves a replacement in the original record's scope and respects disabled user memory when matching existing records.
+
 ## [1.11.0] - 2026-11-20
 
 ### Changed
@@ -267,7 +285,7 @@ page (generated from this file at publish time).
   before the question is known). Both boundaries are conscious product
   choices, now with precise failure coordinates. Full analysis in
   [evals/README](evals/README.md); the probe ships as
-  `evals/runners/l2-needle-probe.mjs`.
+  `evals/archive/runners/l2-needle-probe.mjs.txt`.
 
 ### Fixed
 
@@ -352,13 +370,13 @@ page (generated from this file at publish time).
 
 ### Added
 
-- **L2 end-to-end evaluation** (`evals/runners/l2-e2e.mjs`) — the layer above
+- **L2 end-to-end evaluation** (`evals/archive/runners/l2-e2e.mjs.txt`) — the layer above
   the pipeline: full consolidation → injection → QA loop, each probe answered
   twice (with memories / without) and blind-judged against gold facts.
   Results: standard dataset **95.8% with vs 16.7% without — +79.2 points net
   contribution**; abstention correct both ways. This is the first direct
   evidence that the injected memories change model behavior, not just exist.
-- **LongMemEval-S alignment runner** (`evals/runners/l2-longmemeval.mjs`) —
+- **LongMemEval-S alignment runner** (`evals/archive/runners/l2-longmemeval.mjs.txt`) —
   the official benchmark protocol (ICLR 2025; cleaned data via hf-mirror,
   5 official judge templates, stratified 30-question subset with fixed seed).
   First run published honestly: 23.3% overall / 33.9% task-averaged /

@@ -24,13 +24,15 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import type { MemoryStore } from './store.ts'
-import { projectKey, withLockRecovery } from './store.ts'
+import { isProjectKey, legacyProjectKey, projectKey, withLockRecovery } from './store.ts'
 import type { Config } from './index.ts'
+import type { SessionMemoryMode } from './types.ts'
 import { memoryNameFromIndexLine, renderMemoryIndexDetail, type InjectionItem } from './prompt.ts'
 import { USER_SCOPE_DIR } from './types.ts'
 
 /** 审计文件名(记忆根目录下,与 _user/--proj-- 目录平级)。 */
 export const AUDIT_FILENAME = 'audit.jsonl'
+const SEARCH_USAGE_FILENAME = 'search-usage.jsonl'
 
 /**
  * 追加一行审计。写纪律(对齐官方 dsh-session-persistence-jsonl 的调研结论,
@@ -48,7 +50,11 @@ let auditChain: Promise<void> = Promise.resolve()
 const AUDIT_MAX_BYTES = 1_048_576
 
 export function appendAudit(rootDir: string, entry: AuditEntry | ConsolidationRun): Promise<void> {
-  const file = join(rootDir, AUDIT_FILENAME)
+  return appendAuditLine(rootDir, AUDIT_FILENAME, entry)
+}
+
+function appendAuditLine(rootDir: string, filename: string, entry: object): Promise<void> {
+  const file = join(rootDir, filename)
   auditChain = auditChain.then(async () => {
     await fsp.mkdir(rootDir, { recursive: true })
     await withLockRecovery(file, async () => {
@@ -74,6 +80,50 @@ export function appendAudit(rootDir: string, entry: AuditEntry | ConsolidationRu
   return auditChain
 }
 
+export interface SearchExposure {
+  cwd?: string
+  projectSlug?: string
+  items: Array<{ name: string; scope: 'user' | 'project' }>
+}
+
+export function appendSearchExposure(rootDir: string, exposure: SearchExposure): Promise<void> {
+  // Keep high-volume search receipts independent of injection history rotation.
+  return appendAuditLine(rootDir, SEARCH_USAGE_FILENAME, { ...exposure, ts: Date.now() })
+}
+
+export interface SearchExposureCount {
+  name: string
+  scope: 'user' | 'project'
+  slug: string
+  shown: number
+}
+
+export async function readSearchExposure(rootDir: string, cwd: string | null): Promise<{ rows: SearchExposureCount[]; workspaces: string[] }> {
+  const raw = await fsp.readFile(join(rootDir, SEARCH_USAGE_FILENAME), 'utf8').catch(() => '')
+  const workspaces = new Set<string>()
+  const counts = new Map<string, SearchExposureCount>()
+  for (const line of raw.split('\n')) {
+    if (!line) continue
+    try {
+      const event = JSON.parse(line) as SearchExposure
+      if (!Array.isArray(event.items)) continue
+      const workspace = typeof event.cwd === 'string' && event.cwd.length > 0 ? event.cwd : 'unknown'
+      workspaces.add(workspace)
+      if (cwd !== null && cwd !== workspace) continue
+      for (const { name, scope } of event.items.slice(0, 8)) {
+        if (typeof name !== 'string' || (scope !== 'user' && scope !== 'project')) continue
+        const slug = scope === 'user' ? USER_SCOPE_DIR : event.projectSlug
+        if (typeof slug !== 'string' || (scope === 'project' && !isProjectKey(slug))) continue
+        const key = JSON.stringify([scope, slug, name])
+        const row = counts.get(key) ?? { name, scope, slug, shown: 0 }
+        row.shown++
+        counts.set(key, row)
+      }
+    } catch { /* Ignore an incomplete or malformed line. */ }
+  }
+  return { rows: [...counts.values()], workspaces: [...workspaces].sort() }
+}
+
 /** 一条注入审计记录。 */
 export interface AuditEntry {
   /** 注入发生时刻(epoch ms)。 */
@@ -82,6 +132,8 @@ export interface AuditEntry {
   sessionId: string
   /** 会话工作区(项目层定位键)。 */
   cwd: string
+  /** The project library actually used at the time. Older records used the legacy key. */
+  projectSlug?: string
   /** 实际注入的记忆 name 列表(截断后保留的)。 */
   injected: string[]
   /** 因预算截断被挤出注入的 name 列表(未截断为空)。 */
@@ -151,6 +203,7 @@ export async function readAuditLog(rootDir: string): Promise<{ injections: Audit
           truncated: Array.isArray(parsed.truncated) ? parsed.truncated.filter((n): n is string => typeof n === 'string') : [],
           bytes: typeof parsed.bytes === 'number' && Number.isFinite(parsed.bytes) && parsed.bytes >= 0 ? parsed.bytes : 0,
           ...(items === undefined ? {} : { items }),
+          ...(typeof parsed.projectSlug === 'string' && isProjectKey(parsed.projectSlug) ? { projectSlug: parsed.projectSlug } : {}),
           ...(typeof parsed.budget === 'number' && Number.isFinite(parsed.budget) && parsed.budget >= 0 ? { budget: parsed.budget } : {}),
           ...(typeof parsed.frozen === 'boolean' ? { frozen: parsed.frozen } : {}),
         })
@@ -255,7 +308,7 @@ export function aggregateAudit(entries: AuditEntry[], sessionsLimit = 50, store?
       for (const name of entry.injected) countIdentity(name, 'unknown', undefined, true)
       for (const name of entry.truncated) countIdentity(name, 'unknown', undefined, false)
     } else {
-      const slug = entry.cwd.length === 0 ? undefined : projectKey(entry.cwd)
+      const slug = entry.projectSlug ?? (entry.cwd.length === 0 ? undefined : legacyProjectKey(entry.cwd))
       for (const item of entry.items) {
         if (item.scope === 'user') countIdentity(item.name, 'user', USER_SCOPE_DIR, item.included)
         else countIdentity(item.name, slug === undefined ? 'unknown' : 'project', slug, item.included)
@@ -319,7 +372,7 @@ export function aggregateAudit(entries: AuditEntry[], sessionsLimit = 50, store?
         ...entry.items.filter(item => item.included).slice(0, 60),
         ...entry.items.filter(item => !item.included).slice(0, 60),
       ] }),
-      ...(entry.cwd.length === 0 ? {} : { projectSlug: projectKey(entry.cwd) }),
+      ...(entry.cwd.length === 0 ? {} : { projectSlug: entry.projectSlug ?? legacyProjectKey(entry.cwd) }),
       ...(entry.budget === undefined ? {} : { budget: entry.budget }),
       ...(entry.frozen === undefined ? {} : { frozen: entry.frozen }),
     })),
@@ -351,21 +404,22 @@ export function aggregateAudit(entries: AuditEntry[], sessionsLimit = 50, store?
 export function registerInjectionAudit(
   store: MemoryStore, config: Config, rootDir: string,
   getQueryText?: (sessionId: string) => string | undefined,
-): { text: (cwd: string | undefined, sessionId: string | undefined) => string; cleanup: (sessionId: string) => void; flush: () => Promise<void> } {
+): { text: (cwd: string | undefined, sessionId: string | undefined, mode?: SessionMemoryMode) => string; cleanup: (sessionId: string) => void; flush: () => Promise<void> } {
   /** sessionId → 最近注入集合签名(含截断名单与 cwd——换工作区重算)。 */
   const lastSignature = new Map<string, string>()
   /** sessionId → 定格的会话注入快照文本(1.9.0;定格后直返,不再求值)。 */
-  const sessionSnapshot = new Map<string, string>()
+  const sessionSnapshot = new Map<string, { mode: SessionMemoryMode; text: string }>()
   return {
-    text: (cwd, sessionId) => {
+    text: (cwd, sessionId, mode = 'default') => {
+    if (mode === 'off') return ''
     // 快照已定格:会话内绝对稳定——写入/跨天/索引重建都不改本会话注入
     // (审计签名天然恒定,不再追加;0.2.x 下零追加 system message)
     const snap = sessionId !== undefined ? sessionSnapshot.get(sessionId) : undefined
-    if (snap !== undefined) return snap
+    if (snap?.mode === mode) return snap.text
     // 首条 USER 可得(词集源):一次性选择 + 定格快照
     let query = sessionId !== undefined && getQueryText !== undefined ? getQueryText(sessionId) : undefined
     if (query !== undefined && query.trim().length === 0) query = undefined
-    const detail = renderMemoryIndexDetail(store, config, cwd, query)
+    const detail = renderMemoryIndexDetail(store, mode === 'workspace' ? { ...config, enableUserScope: false } : config, cwd, query)
     if (detail.text.length === 0 || sessionId === undefined || cwd === undefined) {
       // 注入转空(会话中途 delete_all/删光):不记空事件,但必须复位该会话
       // 签名——否则空档后同名集合回归会被残留签名吞掉,真实再注入漏记(审查实测)。
@@ -377,14 +431,14 @@ export function registerInjectionAudit(
       // (字节与动态求值相同,但把「会话内不变」从输出稳定升级为显式快照,
       // 后续写入/跨天不再进入本会话注入)。空文本不定格(空库首写入场景
       // 留给下一次组装)。
-      sessionSnapshot.set(sessionId, detail.text)
+      sessionSnapshot.set(sessionId, { mode, text: detail.text })
     }
     const frozen = query !== undefined
     const signature = JSON.stringify([cwd, config.maxBytes, frozen, detail.items])
     if (lastSignature.get(sessionId) === signature) return detail.text
     lastSignature.set(sessionId, signature)
     void appendAudit(rootDir, {
-      ts: Date.now(), sessionId, cwd,
+      ts: Date.now(), sessionId, cwd, projectSlug: projectKey(cwd),
       injected: detail.injected, truncated: detail.truncated, bytes: detail.textBytes,
       items: detail.items, budget: config.maxBytes, frozen,
     })

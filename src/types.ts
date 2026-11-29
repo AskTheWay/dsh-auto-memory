@@ -10,6 +10,8 @@ export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
 /** 作用域:项目级(workspace 隔离)或用户级(所有会话共享)。 */
 export type MemoryScope = 'project' | 'user'
 
+export type SessionMemoryMode = 'default' | 'workspace' | 'off'
+
 /**
  * 记忆可信状态(1.0.0 可信记忆)。缺省(undefined)= 信任态:旧文件与用户
  * 显式写入(memory_write"记住 X")行为完全不变;固化产物默认 candidate
@@ -57,6 +59,8 @@ export interface MemoryRecord {
   type: MemoryType
   /** 正文事实。feedback 类型约定包含 **Why:** 与 **How to apply:** 行。 */
   body: string
+  /** Structured feedback procedure. It becomes reusable after human review. */
+  procedure?: true
   /** 来源作用域(决定存储目录)。 */
   scope: MemoryScope
   /** 置顶保护(P2-3):软淘汰永不隐藏;索引渲染排在最前,预算截断天然优先保留。 */
@@ -73,6 +77,8 @@ export interface MemoryRecord {
   supersededBy?: string
   /** #19 演化谱系:本条(新)取代了哪条旧记忆(值=旧记忆 name;固化矛盾检测写入)。 */
   supersedes?: string
+  /** 由用户确认的事实生效时间(epoch ms)，独立于文件创建/更新时间。 */
+  validFrom?: number
   /**
    * 有效期(1.6.0「记忆也有保质期」):epoch ms;到期后**不注入**(与软停用/
    * 软淘汰同款"隐藏不删除"——文件保留、memory_read 可读、面板可见),体检
@@ -91,6 +97,9 @@ export interface MemoryRecord {
   updatedMs?: number
   lastReadMs?: number
   reads?: number
+  /** Search matches and reads counted together by releases before usage was split. */
+  legacyReads?: number
+  legacyLastReadMs?: number
 }
 
 /** 用户级作用域的目录名(下划线前缀避免与项目 slug `--...--` 冲突)。 */

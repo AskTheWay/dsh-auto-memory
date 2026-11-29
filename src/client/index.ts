@@ -19,8 +19,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { MemoryPage } from './MemoryPage.tsx'
 import { PANEL_CSS } from './panel-style.ts'
-import type { AuditStats, HealthReport, PanelGroup, SettingsView } from './panel-model.tsx'
+import type { AuditStats, HealthReport, LegacyProject, PanelGroup, ReferenceSession, SettingsView, SessionMemoryStatus, WorktreeReferenceStatus } from './panel-model.tsx'
 import type { LibrarySearchHit } from '../recall.ts'
+import type { SessionMemoryMode } from '../types.ts'
 import { MemoryPanelIcon } from './MemoryPanelIcon.tsx'
 import { en, zh, type PluginMemoryLocaleKey } from './locales.ts'
 
@@ -42,10 +43,17 @@ export const inject = ['slots', 'locale', 'sessions']
 
 /** 面板可用的操作面(宿主半路由的浏览器侧封装;组件永不直接拿 ctx)。 */
 export interface MemoryFace {
-  list: () => Promise<{ groups: PanelGroup[]; maxBytes: number; budgetBytes?: number; claudeImportPending?: number }>
+  list: () => Promise<{ groups: PanelGroup[]; maxBytes: number; budgetBytes?: number; claudeImportPending?: number;
+    legacyProject?: LegacyProject | null; effectiveTimeEditing?: boolean; sessionMemoryModes?: boolean; worktreeReferences?: boolean }>
+  adoptLegacy: (cwd: string, slug: string) => Promise<Response>
+  referenceSessions: () => ReferenceSession[]
+  getWorktreeReference: (sessionId: string, signal: AbortSignal) => Promise<WorktreeReferenceStatus>
+  setWorktreeReference: (sessionId: string, source: string | null) => Promise<Response>
+  getSessionMemoryMode: (sessionId: string, signal: AbortSignal) => Promise<SessionMemoryStatus>
+  setSessionMemoryMode: (sessionId: string, mode: SessionMemoryMode) => Promise<Response>
   search: (query: { query: string; user: boolean; cwd?: string }, signal: AbortSignal) => Promise<{ hits: LibrarySearchHit[] }>
   read: (query: { name: string; scope: string; cwd?: string }) => Promise<{ body: string; pinned: boolean; disabled: boolean }>
-  write: (payload: { cwd?: string; scope: string; name: string; title?: string; description: string; type: string; body: string; pinned?: boolean; disabled?: boolean; status?: string; supersedes?: string; validUntilMs?: number }) => Promise<Response>
+  write: (payload: { cwd?: string; scope: string; name: string; title?: string; description: string; type: string; body: string; pinned?: boolean; disabled?: boolean; status?: string; supersedes?: string; validUntilMs?: number; validFromMs?: number }) => Promise<Response>
   del: (payload: { cwd?: string; scope: string; name: string }) => Promise<Response>
   /** 当前会话工作区的 cwd(项目组操作的定位键;无会话时 undefined)。 */
   currentCwd: () => string | undefined
@@ -100,6 +108,32 @@ function memoryFace(ctx: ClientContext): MemoryFace {
       if (!response.ok) throw new Error(`groups.list HTTP ${String(response.status)}`)
       return (await response.json()) as Awaited<ReturnType<MemoryFace['list']>>
     },
+    adoptLegacy: (cwd, slug) => fetch(`${BASE}/project.legacy.adopt`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, slug, confirmed: true }),
+    }),
+    referenceSessions: () => {
+      const sessions = ctx.get('sessions') as SessionsLike | undefined
+      const byId = sessions?.list?.getSnapshot?.()?.byId ?? {}
+      return Object.entries(byId)
+        .sort(([, a], [, b]) => Number(b.running === true) - Number(a.running === true) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        .flatMap(([id, info]) => info.cwd ? [{ id, cwd: info.cwd, title: info.title }] : [])
+    },
+    getWorktreeReference: async (sessionId, signal) => {
+      const response = await fetch(`${BASE}/project.worktree-reference?${new URLSearchParams({ sessionId })}`, { signal, cache: 'no-store' })
+      if (!response.ok) throw new Error(`project.worktree-reference HTTP ${response.status}`)
+      return await response.json() as WorktreeReferenceStatus
+    },
+    setWorktreeReference: (sessionId, source) => fetch(`${BASE}/project.worktree-reference?${new URLSearchParams({ sessionId })}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source }),
+    }),
+    getSessionMemoryMode: async (sessionId, signal) => {
+      const response = await fetch(`${BASE}/session.memory-mode?${new URLSearchParams({ sessionId })}`, { signal, cache: 'no-store' })
+      if (!response.ok) throw new Error(`session.memory-mode HTTP ${response.status}`)
+      return await response.json() as SessionMemoryStatus
+    },
+    setSessionMemoryMode: (sessionId, mode) => fetch(`${BASE}/session.memory-mode?${new URLSearchParams({ sessionId })}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }),
+    }),
     search: async (query, signal) => {
       const response = await fetch(`${BASE}/library.search`, {
         method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify(query),
@@ -177,7 +211,7 @@ function memoryFace(ctx: ClientContext): MemoryFace {
 }
 
 interface SessionsLike {
-  list?: { getSnapshot?: () => { byId?: Record<string, { cwd?: string, running?: boolean, updatedAt?: number }> } }
+  list?: { getSnapshot?: () => { byId?: Record<string, { cwd?: string, title?: string, running?: boolean, updatedAt?: number }> } }
 }
 
 /** 从 sessions 快照解析当前工作区 cwd(#9:多工作区并存时不再取首个)。 */

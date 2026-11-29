@@ -59,9 +59,7 @@ hogs, pin the buried gems).
 **1.x — trustworthy memory + measured end-to-end**: consolidation products are
 born `candidate` with verbatim evidence quotes; only *you* can grant
 `verified`; disputed memories are never re-injected; every write passes an
-injection-pattern guard at the store choke point. And it's measured: four
-evaluation layers (deterministic / recall / consolidation / end-to-end) plus a
-LongMemEval-S alignment run — including an honestly published off-target score.
+injection-pattern guard at the store. The evaluation suite covers regression, evidence recall, injection budgets and model smoke tests.
 Full history: [CHANGELOG.md](CHANGELOG.md) ·
 [Releases](https://github.com/AskTheWay/dsh-auto-memory/releases)
 
@@ -198,49 +196,13 @@ symlink-read protection, malformed-file tolerance, stable index ordering to
 protect KV-prefix caches, and a strict no-custom-session-events policy (they
 make dsh sessions refuse to resume).
 
-## Measured, not just claimed
+## Memory evaluation
 
-A deterministic evaluation layer ([evals/](evals/README.md)) runs in CI —
-no LLM, fully reproducible:
+- CI checks the entire injected section against the current **16 KiB** default. The budget experiment reports bytes and relevant entries retained in a mixed user and project library.
+- Twelve maintenance questions replay repository changes through native DSH tools and local session archives. Time-aware reads and current records improved the scripted replay from 7/12 to 12/12, with zero stale reads on the three current-state questions.
+- The opt-in model smoke run uses at most eight API requests, split between consolidation and paired QA on fixed synthetic fixtures. The other checks run offline.
 
-- **Injection cost is a flat line** — measured on the real render path
-  (typical ~40-char descriptions, historical 4 KiB budget):
-
-  | memories | 0 | 10 | 20 | 50 | 100 | 200 |
-  |---|---|---|---|---|---|---|
-  | injected section | **0 B** | 2.3 KB (~564 tok) | 3.2 KB (~801 tok) | 4.0 KB (~1008 tok) | 4.0 KB | 4.0 KB |
-
-  The byte budget is a hard ceiling — from 50 memories on, the section is
-  pinned at the cap no matter how many exist (oldest/lowest-ranked rows
-  truncate with a marker). An empty store injects **0 bytes**: the whole
-  section disappears.
-- **Compaction-proof by construction**: the index rides in a *dynamic*
-  system-prompt section re-evaluated on every step assembly — context
-  compaction only compresses conversation history, so memories survive every
-  compaction without re-injection tricks. Approaches that store memories as
-  session-log messages lose theirs on the first compaction pass.
-- **End-to-end lift measured** (L2, the layer above the pipeline): with the
-  full consolidation → injection → QA loop, the model answers project-specific
-  probe questions at **95.8% with memories vs 16.7% without — a +79.2 point
-  net contribution** (standard dataset, 30 probes, blind LLM judge). An
-  honest off-target data point is published too: on LongMemEval-S (122k-token
-  chat-haystack needle-search, 30-question stratified subset, official judge
-  protocol) the plugin scores 23.3% overall — quantifying exactly how far
-  this coding-scenario design is from the chat-needle task, instead of
-  cherry-picking benchmarks. [Results](evals/results/) ·
-  [methodology](evals/README.md)
-- **Eviction never misfires**: four-class mixed scenario — only
-  stale-zero-read memories get hidden; zero files lost; one read revives.
-- **Relevance-ranked truncation** (#18, 1.3.0): when the index exceeds budget,
-  entries are kept by relevance to the frozen per-session query profile —
-  KV-safe, re-evaluated per session. Honest boundary: in "inject before the
-  question is known" scenarios (like LongMemEval) there is no query signal at
-  truncation time — the needle probe in
-  [evals/README](evals/README.md) pins those coordinates instead of hiding
-  them.
-
-This evaluation layer already caught a real bug: the byte budget used to
-exclude the policy text, overshooting by ~800 bytes (fixed, regression-tested).
+See the evaluation guide for metrics and reproduction commands. [Current evaluation](evals/README.md) · [Historical results](evals/archive/README.md)
 
 **Verified platform matrix** (manually tested, not just declared):
 
@@ -249,7 +211,7 @@ exclude the policy text, overshooting by ~800 bytes (fixed, regression-tested).
 | dsh version | 0.1.5-rc.2 | 0.2.0-rc.2 | 0.2.2-rc.3 |
 | status | ✓ tools/prompt/consolidation | ✓ panel + import + audit | ✓ panel + settings + health (5 boards) |
 
-**239 tests + a three-axis evaluation system (regression net / component quality / system effect with budget-decoupled dual-budget runs / explicit budget-stress axis). Runtime deps: `yaml` + `schemastery` (schema DSL), ~364 kB unpacked.**
+**Run `npm test` for the current regression results.**
 
 ## Install
 

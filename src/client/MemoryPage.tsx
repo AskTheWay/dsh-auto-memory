@@ -6,7 +6,10 @@ import { MemoryActivity } from './MemoryActivity.tsx'
 import { MemoryLibrary } from './MemoryLibrary.tsx'
 import { MemoryMaintenance } from './MemoryMaintenance.tsx'
 import { MemorySettings } from './MemorySettings.tsx'
-import { formatBytes, groupName, Icon, type AuditStats, type HealthReport, type MemoryTarget, type PanelEntry, type PanelGroup, type SettingsView, type Translate } from './panel-model.tsx'
+import { PanelDialog } from './PanelDialog.tsx'
+import { WorktreeReference } from './WorktreeReference.tsx'
+import { SessionMemoryControl } from './SessionMemoryControl.tsx'
+import { formatBytes, groupName, Icon, type AuditStats, type HealthReport, type LegacyProject, type MemoryTarget, type PanelEntry, type PanelGroup, type SettingsView, type Translate } from './panel-model.tsx'
 
 export type MemoryPageProps = PropsRuntime<'main'> & PropsLocale<'autoMemory'> & MemoryFace
 
@@ -19,12 +22,18 @@ interface LibraryData {
   groups: PanelGroup[]
   budget: number
   netBudget: number
+  effectiveTimeEditing: boolean
+  sessionMemoryModes: boolean
+  worktreeReferences: boolean
   importCount: number
   workspaceCwd: string | undefined
   revision: number
+  legacyProject: LegacyProject | null
 }
 
-export function MemoryPage({ t, list, search, read, write, del, currentCwd, importScan, importApply, auditStats, healthReport, exportAgents, configGet, configSet, dreamProposals, dreamApply }: MemoryPageProps): ReactNode {
+export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktreeReference, setWorktreeReference,
+  getSessionMemoryMode, setSessionMemoryMode, search, read, write, del, currentCwd, importScan, importApply, auditStats, healthReport,
+  exportAgents, configGet, configSet, dreamProposals, dreamApply }: MemoryPageProps): ReactNode {
   const [data, setData] = useState<LibraryData | null>(null)
   const [stats, setStats] = useState<AuditStats | null>(null)
   const [health, setHealth] = useState<HealthReport | null>(null)
@@ -50,7 +59,11 @@ export function MemoryPage({ t, list, search, read, write, del, currentCwd, impo
       list().then(library => {
         if (!isCurrent()) return
         setData({ groups: library.groups, budget: library.maxBytes,
-          netBudget: library.budgetBytes ?? library.maxBytes, importCount: library.claudeImportPending ?? 0, workspaceCwd, revision })
+          netBudget: library.budgetBytes ?? library.maxBytes, importCount: library.claudeImportPending ?? 0, workspaceCwd, revision,
+          effectiveTimeEditing: library.effectiveTimeEditing === true,
+          sessionMemoryModes: library.sessionMemoryModes === true,
+          worktreeReferences: library.worktreeReferences === true,
+          legacyProject: library.legacyProject ?? null })
         setError(false)
       }).catch(() => { if (isCurrent()) setError(true) }),
       auditStats().then(audit => { if (isCurrent()) setStats(audit) }),
@@ -118,7 +131,20 @@ export function MemoryPage({ t, list, search, read, write, del, currentCwd, impo
     }), t('renewFailed'))
   }
 
-  const queue = data?.groups.flatMap(group => group.memories.filter(memory => memory.status === 'candidate' || memory.status === 'disputed')
+  const copyLegacy = async (cwd: string, slug: string): Promise<void> => {
+    if (currentCwd() !== cwd || editing) return
+    let result: { copied: number; conflicts: string[]; skipped: number } | undefined
+    const ok = await act(async () => {
+      const response = await adoptLegacy(cwd, slug)
+      if (response.ok) result = await response.json() as typeof result
+      return response
+    }, t('legacyAdoptFailed'))
+    if (ok && result !== undefined) setNotice({ text: t('legacyAdopted', {
+      copied: result.copied, conflicts: result.conflicts.length, skipped: result.skipped,
+    }) })
+  }
+
+  const queue = data?.groups.filter(group => !group.legacy).flatMap(group => group.memories.filter(memory => memory.status === 'candidate' || memory.status === 'disputed')
     .map(memory => ({ group, memory }))) ?? []
 
   const copy = (): void => {
@@ -167,7 +193,17 @@ export function MemoryPage({ t, list, search, read, write, del, currentCwd, impo
       <section className="dam-pane" id="dam-pane-library" aria-labelledby="dam-tab-library" role="tabpanel" hidden={tab !== 'library'}>
         {data === null ? refreshing && <p className="dam-note" role="status">{t('loading')}</p> : <>
           <IndexBudget t={t} data={data} />
+          <div className="dam-library-utilities">
+            {data.legacyProject?.state === 'available' && data.workspaceCwd && <LegacyAdoption key={data.workspaceCwd}
+              t={t} cwd={data.workspaceCwd} slug={data.legacyProject.slug} disabled={busy || editing} onCopy={copyLegacy} />}
+            {data.sessionMemoryModes && <SessionMemoryControl t={t} sessions={referenceSessions}
+              getMode={getSessionMemoryMode} setMode={setSessionMemoryMode} />}
+            {data.worktreeReferences && <WorktreeReference t={t} sessions={referenceSessions()}
+              getWorktreeReference={getWorktreeReference} setWorktreeReference={setWorktreeReference} />}
+          </div>
+          {data.legacyProject?.state === 'claimed' && <p className="dam-note">{t('legacyClaimed')}</p>}
           <MemoryLibrary t={t} groups={data.groups} workspaceCwd={data.workspaceCwd} revision={data.revision} active={tab === 'library'} busy={busy} target={target}
+            effectiveTimeEditing={data.effectiveTimeEditing}
             search={search} read={read} write={write} del={del} act={act} onImport={() => { if (!editing && !busy) setImportOpen(true) }} onEditing={setEditing} />
         </>}
       </section>
@@ -195,6 +231,7 @@ export function MemoryPage({ t, list, search, read, write, del, currentCwd, impo
 }
 
 function IndexBudget({ t, data }: { t: Translate; data: LibraryData }): ReactNode {
+  const [open, setOpen] = useState(false)
   const groups = data.groups.filter(group => (group.current || group.scope === 'user') && group.indexBytes > 0)
   const size = groups.reduce((sum, group) => sum + group.indexBytes, 0)
   const fixed = size === 0 ? 0 : Math.max(0, data.budget - data.netBudget)
@@ -203,22 +240,53 @@ function IndexBudget({ t, data }: { t: Translate; data: LibraryData }): ReactNod
   const fixedPct = Math.min(100, fixed * 100 / budget)
   const contentPct = Math.min(100 - fixedPct, size * 100 / budget)
 
-  return <details className="dam-index-usage">
-    <summary>
+  return <>
+    <button type="button" className="dam-index-usage" aria-haspopup="dialog" onClick={() => setOpen(true)}>
       <span className="dam-index-label">{t('indexEstimate')}</span>
       <span className="dam-index-meter" aria-hidden="true" data-over={over > 0 ? 'true' : undefined}>
         <i style={{ width: `${contentPct}%` }} /><i style={{ width: `${fixedPct}%` }} />
       </span>
       <span className="dam-index-size">{formatBytes(size + fixed)} / {formatBytes(data.budget)}</span>
       <Icon name="chevron" size={14} />
-    </summary>
-    <div className="dam-index-body">
-      <p className="dam-note">{t('indexNote')}</p>
-      {groups.length === 0 && <p className="dam-note">{t('indexNoRows')}</p>}
-      {over > 0 && <p className="dam-danger-text">{t('overBudget', { bytes: formatBytes(over) })}</p>}
-      {fixed > 0 && <p className="dam-note">{t('fixedAllowance')} {formatBytes(fixed)}</p>}
-      {groups.map(group => <details className="dam-index-group" key={group.key}><summary>{groupName(group, data.workspaceCwd, t)} <span className="dam-note">{formatBytes(group.indexBytes)}</span></summary>
-        <pre className="dam-body">{group.indexText ?? '—'}</pre></details>)}
+    </button>
+    {open && <PanelDialog t={t} title={t('indexEstimate')} wide onClose={() => setOpen(false)}>
+      <div className="dam-index-body">
+        <p className="dam-note">{t('indexNote')}</p>
+        {groups.length === 0 && <p className="dam-note">{t('indexNoRows')}</p>}
+        {over > 0 && <p className="dam-danger-text">{t('overBudget', { bytes: formatBytes(over) })}</p>}
+        {fixed > 0 && <p className="dam-note">{t('fixedAllowance')} {formatBytes(fixed)}</p>}
+        {groups.length > 0 && <IndexContents t={t} groups={groups} workspaceCwd={data.workspaceCwd} />}
+      </div>
+    </PanelDialog>}
+  </>
+}
+
+function IndexContents({ t, groups, workspaceCwd }: { t: Translate; groups: PanelGroup[]; workspaceCwd: string | undefined }): ReactNode {
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const selected = groups.find(group => group.key === selectedKey) ?? groups[0]!
+  return <div className="dam-split dam-index-split">
+    <div className="dam-split-nav" role="group" aria-label={t('scopeFilter')}>
+      {groups.map(group => <button type="button" className="dam-split-option" key={group.key} aria-pressed={group.key === selected.key}
+        onClick={() => setSelectedKey(group.key)}>
+        <span>{groupName(group, workspaceCwd, t)}</span><span className="dam-index-size">{formatBytes(group.indexBytes)}</span>
+      </button>)}
     </div>
-  </details>
+    <pre className="dam-body dam-index-preview" key={selected.key} tabIndex={0} aria-label={t('indexPreview')}>{selected.indexText ?? '—'}</pre>
+  </div>
+}
+
+function LegacyAdoption({ t, cwd, slug, disabled, onCopy }: {
+  t: Translate; cwd: string; slug: string; disabled: boolean; onCopy: (cwd: string, slug: string) => Promise<void>
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  return <>
+    <button type="button" className="dam-btn dam-legacy-button" aria-haspopup="dialog" disabled={disabled} onClick={() => setOpen(true)}>{t('legacyAdoptReview')}</button>
+    {open && <PanelDialog t={t} title={t('legacyAdoptReview')} onClose={() => setOpen(false)}>
+      <div className="dam-index-body">
+        <p className="dam-note">{t('legacyAdoptDetails', { cwd, slug })}</p>
+        <button type="button" className="dam-btn dam-btn-primary" disabled={disabled}
+          onClick={() => { setOpen(false); void onCopy(cwd, slug) }}>{t('legacyAdoptConfirm')}</button>
+      </div>
+    </PanelDialog>}
+  </>
 }

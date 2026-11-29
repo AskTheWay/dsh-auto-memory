@@ -2,11 +2,14 @@ import type { ReactNode } from 'react'
 import type { PluginMemoryLocaleKey } from './locales.ts'
 import type { ConsolidationRun } from '../audit.ts'
 import type { InjectionItem } from '../prompt.ts'
+import { parseMemoryInstant } from '../memory-history.ts'
+import type { SessionMemoryMode } from '../types.ts'
 
 export type Translate = (key: PluginMemoryLocaleKey, params?: Record<string, string | number>) => string
 
 export interface PanelMemory {
   name: string
+  procedure?: true
   title?: string
   description: string
   type: string
@@ -17,12 +20,14 @@ export interface PanelMemory {
   expired: boolean
   aging: boolean
   validUntilMs?: number
+  validFromMs?: number
   status?: string
   supersededBy?: string
   supersedes?: string
   evidence?: { sessionId: string; quote: string }
   createdMs?: number
   reads: number
+  legacyReads?: number
   updatedMs?: number
   bytes: number
   importedFrom?: 'claude-code'
@@ -33,9 +38,35 @@ export interface PanelGroup {
   scope: string
   slug: string
   current?: boolean
+  legacy?: boolean
+  workspaceCwd?: string
   memories: PanelMemory[]
   indexBytes: number
   indexText?: string | null
+}
+
+export interface LegacyProject {
+  slug: string
+  state: 'available' | 'claimed' | 'adopted'
+}
+
+export interface ReferenceSession {
+  id: string
+  cwd: string
+  title?: string
+}
+
+export interface WorktreeReferenceStatus {
+  source: string | null
+  available: boolean
+  active: boolean
+  canLink: boolean
+  candidates: Array<{ slug: string; cwd: string }>
+}
+
+export interface SessionMemoryStatus {
+  mode: SessionMemoryMode
+  editable: boolean
 }
 
 export interface MemoryTarget {
@@ -94,6 +125,7 @@ export interface AuditStats {
   avgBytes?: number
   memories: Array<{ name: string; injectedCount: number; truncatedCount?: number; lastTs: number }>
   scopedMemories?: Array<{ name: string; scope: 'user' | 'project' | 'unknown'; slug?: string; injectedCount: number; truncatedCount: number }>
+  searchShown?: Array<{ name: string; scope: 'user' | 'project'; slug: string; shown: number }>
   projects?: ProjectAudit[]
   timeline: AuditEntry[]
   projectSlug?: string | null
@@ -158,12 +190,31 @@ export function workspaceName(cwd: string): string {
 export function groupName(group: PanelGroup, cwd: string | undefined, t: Translate): string {
   if (group.scope === 'user') return t('userScopeShort')
   if (group.current && cwd) return workspaceName(cwd)
-  const label = group.slug.replace(/^--|--$/g, '')
-  return label.length > 40 ? `…${label.slice(-39)}` : label
+  const label = group.slug.replace(/~p2~[a-f0-9]{64}--$/i, '--').replace(/^--|--$/g, '')
+  const short = label.length > 40 ? `…${label.slice(-39)}` : label
+  return group.legacy ? t('legacyProjectName', { name: short }) : short
 }
 
 export function formatDate(ms: number): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(ms)
+}
+
+export function localDateTimeValue(ms: number | undefined): string {
+  if (ms === undefined) return ''
+  const wallTime = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000)
+  return Number.isNaN(wallTime.getTime()) ? '' : wallTime.toISOString().slice(0, -1)
+}
+
+export function parseLocalDateTime(value: string): number | undefined {
+  const wallTime = parseMemoryInstant(value + 'Z')
+  if (wallTime === undefined) return undefined
+  const selected = new Date(value).getTime()
+  const day = 86_400_000
+  // Some local times are skipped or repeated when clocks change.
+  const candidates = new Set([selected - day, selected, selected + day].map(time =>
+    wallTime + new Date(time).getTimezoneOffset() * 60_000))
+  const matching = [...candidates].filter(time => time - new Date(time).getTimezoneOffset() * 60_000 === wallTime)
+  return matching.length === 1 && matching[0] === selected ? selected : undefined
 }
 
 const icons = {

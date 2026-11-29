@@ -1,11 +1,5 @@
 /**
- * L0-② 注入信噪比(确定性;characterization test)。
- * 回答:预算截断保留的是相关记忆还是位置靠前的记忆?
- *
- * 已知局限(本测试的作用就是把它钉死为 baseline):
- * 当前截断按索引行序(name 字典序)——与相关性无关。探针(name 前缀靠后)
- * 在预算压力下会被截掉。记录该数字;引入 pinned 优先 / 三因子排序后,
- * 更新断言为更高保留率,即完成一次评测驱动的迭代。
+ * 单层、没有查询词时的排序回归。半量预算用于强制触发截断。
  */
 
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
@@ -13,7 +7,7 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { MemoryStore } from '../../src/store.ts'
-import { renderMemoryIndexText } from '../../src/prompt.ts'
+import { renderMemoryIndexDetail, renderMemoryIndexText } from '../../src/prompt.ts'
 import { bytes, makeMemories, seedStore } from './helpers.ts'
 
 const CWD = 'D:\\work\\eval-snr'
@@ -45,21 +39,18 @@ describe('injection-snr', () => {
     console.log('预算充足:注入 20 条,探针 5,无关占比 75%')
   })
 
-  it('预算压力(半量截断):探针保留率 = 位置式截断的 baseline(已知缺陷钉板)', async () => {
+  it('半量预算下默认顺序的探针保留率', async () => {
     // 60 条、15 探针;maxBytes 压到约可容纳一半
     const store = new MemoryStore(join(root, 'tight'))
     const memories = makeMemories(60, 42, 4)
     await seedStore(store, memories, 'project', CWD)
     const full = renderMemoryIndexText(store, { maxBytes: Number.MAX_SAFE_INTEGER, enableUserScope: false } as never, CWD)
     const halfBudget = Math.ceil(bytes(full) / 2)
-    const injected = renderMemoryIndexText(store, { maxBytes: halfBudget, enableUserScope: false } as never, CWD)
-    const retained = memories.filter(m => m.probe && injected.includes(`(${m.name}.md)`))
-    const lines = injected.split('\n').filter(l => l.startsWith('- '))
-    // 截断确实发生
-    expect(lines.length).toBeLessThan(60)
-    // characterization:字典序截断下,探针按 name 均匀分散,保留率 ≈ 截断比例附近
-    // (记录实测值;引入相关性排序后,本断言应更新为显著更高)
-    console.log(`预算压力:保留 ${lines.length}/60 条,探针保留 ${retained.length}/15(${Math.round((retained.length / 15) * 100)}%)`)
+    const detail = renderMemoryIndexDetail(store, { maxBytes: halfBudget, enableUserScope: false } as never, CWD)
+    const retained = memories.filter(m => m.probe && detail.injected.includes(m.name))
+    expect(detail.injected.length).toBeLessThan(60)
+    // 默认分数包含类型的重要度。保留实际结果作为置顶和显式重要度的对照。
+    console.log(`预算压力:保留 ${detail.injected.length}/60 条,探针保留 ${retained.length}/15(${Math.round((retained.length / 15) * 100)}%)`)
     expect(retained.length).toBeGreaterThan(0)
     expect(retained.length).toBeLessThanOrEqual(15)
   })
@@ -87,7 +78,7 @@ describe('injection-snr', () => {
     const halfBudget = Math.ceil(bytes(full) / 2)
     const injected = renderMemoryIndexText(store, { maxBytes: halfBudget, enableUserScope: false } as never, CWD)
     const retained = memories.filter(m => m.probe && injected.includes(`(${m.name}.md)`))
-    // 闭环断言:同一预算下,置顶探针保留率从 baseline(~38%)跃升至 ≥80%
+    // 置顶让这些探针在同样的截断压力下优先保留。
     expect(retained.length / 15).toBeGreaterThanOrEqual(0.8)
     // 置顶条目带 📌 标记(模型可见的保护语义)
     const pinnedLine = injected.split('\n').find(l => l.includes('📌'))

@@ -16,8 +16,10 @@ import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type {} from '@deepseek-ai/dsh-agent'
 import { MemoryStore } from './store.ts'
 import { registerMemoryTools } from './tools.ts'
-import { MEMORY_SECTION, renderMemoryIndexText } from './prompt.ts'
-import { appendAudit, registerInjectionAudit } from './audit.ts'
+import { MEMORY_SECTION } from './prompt.ts'
+import { appendAudit, appendSearchExposure, registerInjectionAudit } from './audit.ts'
+import { WorktreeReferences } from './worktree-references.ts'
+import { SessionMemoryModes } from './session-memory.ts'
 import { registerConsolidation } from './consolidate.ts'
 import { registerDreaming } from './dream.ts'
 import { registerMemoryApi } from './memory-api.ts'
@@ -77,21 +79,23 @@ export function apply(ctx: Context, config: Config): void {
     configurable: true,
   })
 
-  registerMemoryTools(ctx, store, live)
+  const worktrees = new WorktreeReferences(rootDir)
+  const modes = new SessionMemoryModes(rootDir, id => ctx.get('sessions')?.get(id))
+  const sessionMode: SessionMemoryModes['mode'] = session => modes.mode(session)
+  registerMemoryTools(ctx, store, live, { worktrees, sessionMode, onSearch: event => appendSearchExposure(rootDir, event) })
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'turn/start' || event.type === 'user/message' || event.type === 'request/header') modes.markStarted(session)
+  })
+
+  const consolidation = registerConsolidation(ctx, store, live, run => appendAudit(rootDir, run), sessionMode)
 
   // P2-2:Web 面板 API(宿主半路由)。connection 服务由 web-app 组合提供,
   // 加载顺序晚于本插件——用 inject 回调等待服务就绪再注册(非 web 组合永不回调)。
   // 回调使用框架给的 fiber ctx 注册,依赖消失时路由 effect 随作用域自动回收。
   // 1.4.0:传 live 对象——预算/淘汰参数在设置变更后立即反映到面板
   ctx.inject(['connection'], fiberCtx => {
-    registerMemoryApi(fiberCtx, store, rootDir, live as unknown as Parameters<typeof registerMemoryApi>[3], profileDefaults as unknown as Record<string, unknown>)
+    registerMemoryApi(fiberCtx, store, rootDir, live as unknown as Parameters<typeof registerMemoryApi>[3], profileDefaults as unknown as Record<string, unknown>, modes, worktrees)
   })
-
-  // P1:会话结束自动固化(autoSummarize=false 时 no-op);
-  // 同时把会话捕获查询器交给注入侧(#18 相关性截断的词集来源)。
-  // 1.4.0:传 live 对象(含 Config 超集字段,结构兼容)——autoSummarize/
-  // minImportance 等在设置变更后的下一次会话/候选即时生效
-  const consolidation = registerConsolidation(ctx, store, live, run => appendAudit(rootDir, run))
 
   // P1:软淘汰/有效期的会话启动评估:两者都是索引重建时的惰性评估,
   // 无新写入的仓库永远等不到重建——每个会话首 agent 创建时刷新一次两层索引。
@@ -101,12 +105,15 @@ export function apply(ctx: Context, config: Config): void {
   // 0.2.2 事件面:handler 签名从 void 收紧为 undefined | Promise<undefined>
   // ——fire-and-forget 逻辑显式返回 undefined 适配(fix 1.8.0 宿主对齐)
   ctx.on('agent/created', ({ agent }) => {
-    const cwd = agent.session.header.cwd
-    if (cwd === undefined) return undefined
+    const session = agent.session
+    try { modes.bindChild(session) } catch { ctx.logger.warn('[dsh-auto-memory] Could not persist the inherited session memory mode') }
+    const mode = sessionMode(session)
+    const cwd = session.header.cwd
+    if (cwd === undefined || mode === 'off') return undefined
     if (refreshed.has(agent.session.id)) return undefined
     refreshed.add(agent.session.id)
     void store.refreshIndex('project', cwd)
-    if (live.enableUserScope) void store.refreshIndex('user')
+    if (mode === 'default' && live.enableUserScope) void store.refreshIndex('user')
     return undefined
   })
   ctx.on('session/disposed', session => { refreshed.delete(session.id); return undefined })
@@ -116,7 +123,7 @@ export function apply(ctx: Context, config: Config): void {
   const dreaming = registerDreaming(ctx, store, rootDir, () => live.autoSummarize)
   let lastRoute: { provider: string, model: string } | undefined
   ctx.on('agent/created', ({ agent }) => {
-    if (agent.options.provider !== undefined && agent.options.model !== undefined) {
+    if (sessionMode(agent.session) === 'default' && agent.options.provider !== undefined && agent.options.model !== undefined) {
       lastRoute = { provider: agent.options.provider, model: agent.options.model }
     }
     return undefined
@@ -135,14 +142,21 @@ export function apply(ctx: Context, config: Config): void {
   // 1.4.0 修复(审查 major):传 live 而非冻结 config——设置中心改 maxBytes
   // 后注入预算立即生效(此前传 config 导致设置永不作用于注入路径,重启也不恢复)
   const audit = registerInjectionAudit(store, live, rootDir, consolidation.getQueryText)
+  ctx.effect(function* () {
+    yield async () => { await audit.flush() }
+  }, 'dsh-auto-memory audit drain')
   ctx.systemPrompt.section({
     name: MEMORY_SECTION,
     order: 4000,
-    text: context => audit.text(context.agent?.session.header.cwd, context.agent?.session.id),
+    text: context => {
+      const session = context.agent?.session
+      return audit.text(session?.header.cwd, session?.id, sessionMode(session))
+    },
   })
   ctx.on('session/disposed', session => {
     audit.cleanup(session.id)
     consolidation.cleanup(session.id)
+    if (sessionMode(session) !== 'default') return
     dreaming.noteSessionEnded()
     dreaming.tryRun(() => lastRoute)
   })

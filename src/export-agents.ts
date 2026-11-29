@@ -10,6 +10,7 @@
 
 import type { MemoryRecord, MemoryScope } from './types.ts'
 import { isExpired } from './store.ts'
+import { availableForRecall } from './procedure.ts'
 
 /** 导出条目(面板可见的形状)。 */
 export interface AgentExportItem {
@@ -39,5 +40,5 @@ export function renderAgentsExport(items: AgentExportItem[], dateISO: string): s
  */
 export function trustedForExport(records: MemoryRecord[]): MemoryRecord[] {
   const now = Date.now()
-  return records.filter(r => (r.status === undefined || r.status === 'verified') && !isExpired(r, now))
+  return records.filter(r => (r.status === undefined || r.status === 'verified') && !isExpired(r, now) && availableForRecall(r, now))
 }

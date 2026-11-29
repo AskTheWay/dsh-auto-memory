@@ -21,7 +21,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 // 类型:SessionEvent(事件判别联合)与 Agent/AgentOptions 的声明合并
-import type {} from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-agent'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
@@ -30,7 +30,8 @@ import type { MemoryStore } from './store.ts'
 import { normalizeName, asMemoryType, DEFAULT_IMPORTANCE } from './store.ts'
 import { decideConsolidationAction, detectContradictions, words } from './matching.ts'
 import { collectInstructionDigest } from './instructions.ts'
-import type { MemoryEvidence, MemoryScope, MemoryStatus, MemoryType } from './types.ts'
+import { parseProcedure } from './procedure.ts'
+import type { MemoryEvidence, MemoryScope, MemoryStatus, MemoryType, SessionMemoryMode } from './types.ts'
 import type { ConsolidationRun } from './audit.ts'
 
 // dsh-subagent 在 AgentOptions 上声明的字段(此处同样声明合并,不引入对
@@ -72,6 +73,7 @@ export interface RawCandidate {
   description?: unknown
   type?: unknown
   body?: unknown
+  procedure?: unknown
   scope?: unknown
   importance?: unknown
   /** 支撑该事实的转写逐字摘录(1.0.0;宽松校验,坏值只丢 evidence 不丢整条)。 */
@@ -89,6 +91,7 @@ export interface SanitizedCandidate {
   description: string
   type: MemoryType
   body: string
+  procedure?: true
   scope: MemoryScope
   /** 重要度 1-10(固化模型显式打分;非法或缺省时回退类型缺省,由 store 兜底)。 */
   importance?: number
@@ -205,7 +208,8 @@ export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, o
   try {
     const name = normalizeName(String(raw.name ?? ''))
     const description = String(raw.description ?? '').trim().slice(0, 160)
-    const body = String(raw.body ?? '').trim().slice(0, 2000)
+    const originalBody = String(raw.body ?? '').trim()
+    const body = originalBody.slice(0, 2000)
     const title = typeof raw.title === 'string' && raw.title.trim().length > 0 ? raw.title.trim().slice(0, 80) : undefined
     if (description.length === 0 || body.length === 0) return null
     const type = asMemoryType(String(raw.type ?? 'reference'))
@@ -241,8 +245,12 @@ export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, o
     const evidence = quote !== undefined && sessionId !== undefined && sessionId.length > 0
       ? { sessionId, quote }
       : undefined
+    const procedure = raw.procedure === true
+    if (procedure && (type !== 'feedback' || originalBody.length > 2000 || parseProcedure(body) === undefined || evidence === undefined
+      || !transcript?.replace(/\s+/g, ' ').includes(evidence.quote.replace(/\s+/g, ' ')))) return null
     return {
       name, title, description, type, body, scope, status,
+      ...(procedure ? { procedure: true } : {}),
       ...(evidence !== undefined ? { evidence } : {}),
       ...(importance !== undefined ? { importance } : {}),
       ...(validUntilDays !== undefined ? { validUntilDays } : {}),
@@ -297,8 +305,14 @@ ${instructions}- Persist: who the user is (role, expertise, durable preferences)
 - "keywords" is an optional array of 3-5 short synonyms/aliases that help
   retrieval when the user words things differently (e.g. for a database
   preference: ["db","postgres","psycopg2"]). Omit when unsure.
+- For a repeatable troubleshooting or migration workflow with a successful
+  verification explicitly recorded in the transcript, use type "feedback" and
+  add "procedure":true. Use the four Markdown sections ## Preconditions,
+  ## Steps, ## Verification, ## Source (or ## 前置条件, ## 步骤, ## 验证, ## 来源).
+  Quote the observed result as evidence. These drafts await human review.
 
-Return ONLY a JSON array, each element exactly:
+Return ONLY a JSON array of items with the fields below and the optional
+"procedure" flag described above:
 {"name":"kebab-case-id","title":"short human heading","description":"one line <=160 chars","type":"user|feedback|project|reference","body":"the fact in markdown; for feedback include **Why:** and **How to apply:** lines","scope":"project","importance":5,"validUntilDays":90,"keywords":["alias1","alias2"],"evidence":"1-2 sentence VERBATIM quote from the transcript that supports this fact"}
 "evidence" must be copied word-for-word from the transcript above — do not
 paraphrase. If you cannot quote a supporting line, do not output that item.
@@ -364,6 +378,7 @@ export interface ConsolidationHandle {
 
 export function registerConsolidation(ctx: Context, store: MemoryStore, options: ConsolidationOptions,
   recordResult?: (run: ConsolidationRun) => Promise<void>,
+  sessionMode?: (session: Session) => SessionMemoryMode,
 ): ConsolidationHandle {
   const captures = new Map<string, SessionCapture>()
   // autoSummarize=false 时无固化,但仍保留 USER 捕获(#18 相关性截断的词集源,
@@ -373,6 +388,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   const abort = new AbortController()
 
   ctx.on('session/event', (session, event) => {
+    if (sessionMode?.(session) === 'off') return
     if (event.type === 'user/message') {
       const message = event.data
       // 只捕获真实人类输入(插件注入的上下文不含持久价值)
@@ -403,6 +419,8 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   ctx.on('agent/disposed', ({ agent }) => {
     const cap = captures.get(agent.session.id)
     if (cap === undefined) return
+    const mode = sessionMode?.(agent.session) ?? 'default'
+    if (mode === 'off') { captures.delete(agent.session.id); return }
     // 固化关:autoSummarize 分支整体跳过,但缓冲保留到 session/disposed
     // (#18 词集源生命周期与固化解耦,不能在此取走)
     if (!options.autoSummarize) return
@@ -441,7 +459,8 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         if (provider === undefined || model === undefined) { outcome = 'no-route'; return }
         const llm = ctx.get('llm')
         if (llm === undefined) { outcome = 'unavailable'; return }
-        const existing = await store.listAll(cwd)
+        const userScope = mode === 'default' && options.enableUserScope
+        const existing = userScope ? await store.listAll(cwd) : await store.list('project', cwd)
         // 工作区指令链摘要(0.7.2):固化模型看不到基线消息,喂摘要防重复固化;
         // 读取失败静默降级为无摘要,绝不影响固化本身
         const digest = await collectInstructionDigest(cwd, resolveDshHome())
@@ -495,7 +514,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         candidateCount = candidates.length
         for (const raw of candidates) {
           if (written >= options.autoSummarizeMaxMemories) break
-          const candidate = sanitizeCandidate(raw, options.enableUserScope, { sessionId: agent.session.id, transcript: cap.lines.join('\n\n') })
+          const candidate = sanitizeCandidate(raw, userScope, { sessionId: agent.session.id, transcript: cap.lines.join('\n\n') })
           if (candidate === null) continue
           // 污染会话软封顶(1.8.0):identity 级权威(7-10)应只来自用户直述;
           // 有效分 = 显式打分 ?? 类型缺省(user=7/feedback=8)——封顶必须覆盖
@@ -507,20 +526,24 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           const rawEffective = rawImportance ?? DEFAULT_IMPORTANCE[candidate.type]
           const pollutionCapped = polluted && rawEffective > 6
           if (pollutionCapped) candidate.importance = 6
-          const existingAll = await store.listAll(cwd)
+          const existingAll = userScope ? await store.listAll(cwd) : await store.list('project', cwd)
           // 同一性判定(0.7.0 更新替换语义):name 锚定/精确同名/描述复述 → 更新
           // 现有记忆(复用其 name/scope 与生命周期,覆写内容)而非跳过或并存;
           // 无匹配 → 新建。L3 暴露的两 bug(新旧并存、同义重复)由此闭环。
           // #17 价值门槛:update 命中豁免(echo 复述刷新 recency 锚,拦掉会
           // 加速既有记忆衰减);create 才按有效分/闲聊过滤——判定复用同一
           // decision(审查 minor:每候选重复跑两次 decideConsolidationAction)
-          const decision = decideConsolidationAction(candidate, existingAll)
+          const sameKind = existingAll.filter(record => record.procedure === candidate.procedure)
+          const decision = decideConsolidationAction(candidate, sameKind)
           if (decision.action === 'create') {
+            if (existingAll.some(record => record.name === candidate.name && record.scope === candidate.scope && record.procedure !== candidate.procedure)) continue
             const effectiveImportance = candidate.importance ?? DEFAULT_IMPORTANCE[candidate.type]
             if (effectiveImportance < options.minImportance) continue
             if (isChitchat(candidate.body)) continue
           }
           if (decision.action === 'update') {
+            // A later session can suggest a new procedure. It cannot silently replace approved instructions.
+            if (decision.target.procedure === true && decision.target.status === 'verified') continue
             // #19 矛盾检测(演化谱系):强信号(日期/数值)命中 → 两步写——
             // 新记忆以新 name 先落盘(带 supersedes 指针),旧记忆转
             // superseded(带 supersededBy 回链)。次序不可反:旧先隐藏而新写
@@ -533,21 +556,26 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
               // LLM 按指示复用旧名时加代后缀;名字冲突再加序号。
               // 后缀在 normalizeName 产物(≤64)之后追加会突破 64 帽(审查:
               // 65-67 字符名 parseMemory 拒收成幽灵文件)——基名超 61 时先截断。
-              const baseName = candidate.name.length > 61 ? candidate.name.slice(0, 61) : candidate.name
-              let newName = candidate.name === decision.target.name ? `${baseName}-v2` : candidate.name
+              const versionName = (version: number): string => {
+                const suffix = `-v${version}`
+                return candidate.name.slice(0, 64 - suffix.length).replace(/-+$/, '') + suffix
+              }
+              let newName = candidate.name === decision.target.name ? versionName(2) : candidate.name
               let attempt = 2
               while (existingAll.some(r => r.name === newName)) {
                 attempt += 1
-                newName = `${baseName}-v${String(attempt)}`
+                newName = versionName(attempt)
               }
-              await store.write({
+              const next = await store.write({
                 ...withValidUntil(candidate),
                 name: newName,
                 supersedes: decision.target.name,
-              }, candidate.scope, cwd)
+                onlyIfAbsent: true,
+              }, decision.target.scope, cwd)
+              if (next === null) continue
               try {
                 const old = await store.read(decision.target.name, decision.target.scope, cwd)
-                if (old !== null) {
+                if (old !== null && old.status !== 'superseded') {
                   await store.write({
                     name: old.name,
                     ...(old.title !== undefined ? { title: old.title } : {}),

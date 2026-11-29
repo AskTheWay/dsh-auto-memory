@@ -25,7 +25,7 @@
     }
   ],
   "gold": {
-    "facts": [                     // 金标事实:固化评测(L3)的对照物
+    "facts": [                     // 金标事实:会话事实标注
       {
         "name": "pg-pool-lesson",  // 期望的记忆名(kebab;允许后缀容差)
         "type": "project",         // user|feedback|project|reference
@@ -36,7 +36,7 @@
         "description": "..."       // 一行要点(召回比对的宽松锚点)
       }
     ],
-    "probes": [                    // 探针题:注入召回评测(L1)的判定物
+    "probes": [                    // 探针题:检索问题
       {
         "q": "...",                // 问题
         "expect": ["pg-pool-lesson"],  // 期望可用的记忆名;[] = 拒答题
@@ -47,14 +47,9 @@
 }
 ```
 
-## 判定规则(runner 实现,不在数据里)
+## 判定规则
 
-- **L1 注入召回**(免 LLM):对每个非拒答 probe,期望记忆名出现在注入索引
-  文本中(或按名可读)即命中;拒答 probe 的期望集为空,任何记忆被"硬拉"
-  不扣分(拒答属 L2 端到端语义,L1 只测可达性)。
-- **L3 固化精度**(需一次 LLM 固化调用):固化产物按 name/描述相似度映射到
-  金标 → precision(写入的映射到 durable)/recall(durable 被捕获)/
-  污染率(ephemeral 被写入)/更新正确率(updated 只取 answer_from 值)。
+`evidence-recall.mjs` 在 `standard.json` 的可答题标注完整证据，并测各方法在相同摘录数和字节数约束下是否返回标注片段。拒答题单独记录候选噪声。早期固化与问答脚本文本见 [实验归档](../../archive/README.md)。
 
 ## 质量红线
 

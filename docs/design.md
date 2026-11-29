@@ -55,8 +55,7 @@ metadata:
 | 项目级 | `$DSH_HOME/memory/<workspace-slug>/` | 仅该项目 workspace 的会话 |
 | 用户级 | `$DSH_HOME/memory/_user/` | 所有会话 |
 
-workspace-slug 由 session.cwd 派生(路径安全化),项目级与用户级索引合并注入,
-用户级在前。跨项目不串扰。
+项目目录键由 `session.cwd` 的完整规范化路径计算，包含用于界面辨认的短标签和 SHA-256 摘要。项目级与用户级索引合并注入，用户级在前。目录键保留路径层级差异，可区分嵌套目录与带连字符的名称。
 
 ## 3. 注入策略
 
@@ -92,8 +91,7 @@ workspace-slug 由 session.cwd 派生(路径安全化),项目级与用户级索�
    锁对象是各作用域的 MEMORY.md——同一 workspace 的写/删全串行。
 3. **frontmatter 用 `yaml` 包**解析/序列化(skill-filesystem 同款),description 含
    冒号/引号时由 yaml 正确转义,不做手写解析。
-4. **项目目录名照抄官方 `projectKey(cwd)` 算法**(`/ \ :` 折叠、`~HEX` 转义、
-   `--slug--` 包装),与 `$DSH_HOME/sessions` 目录命名一致。
+4. **项目目录身份由插件管理**。新版项目目录带 `~p2~` 标记。旧目录继续展示为只读旧版分组；用户在对应的工作区确认归属后，复制有效记录并重建新索引。原始文件和现有同名记录均保留，旧目录的归属标记记录确认结果。
 5. **0.1.5-rc.2 无 `interpolate` 开关**(0.1.6 才有):记忆内容含字面 `{{ }}` 会在严格
    插值下炸组装——注入副本由 `neutralizeBraces` 中和;peer 升级后换回开关。
 

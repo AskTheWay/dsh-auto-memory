@@ -10,9 +10,11 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
-import { MemoryStore, projectKey } from '../src/store.ts'
+import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { MemoryStore, legacyProjectKey, projectKey, serializeMemory } from '../src/store.ts'
 import { registerMemoryApi } from '../src/memory-api.ts'
 import { appendAudit } from '../src/audit.ts'
+import { SessionMemoryModes } from '../src/session-memory.ts'
 
 const BASE = '/api/auto-memory'
 const CWD = 'D:\\api-proj'
@@ -42,7 +44,8 @@ let home: string
 let store: MemoryStore
 let routes: Map<string, RegisteredRoute['fetch']>
 
-function mount(homeDir: string, staleAfterDays = 0): void {
+function mount(homeDir: string, staleAfterDays = 0,
+  live: ReadonlyMap<string, { header: { cwd?: string } }> = new Map(), modes?: SessionMemoryModes): void {
   routes = new Map()
   const connection = {
     fetch: {
@@ -50,8 +53,8 @@ function mount(homeDir: string, staleAfterDays = 0): void {
     },
   }
   // 只需 connection 服务的假 Context:registerMemoryApi 只调用 ctx.get('connection')
-  const ctx = { get: (name: string) => (name === 'connection' ? connection : undefined) } as unknown as Context
-  registerMemoryApi(ctx, store, join(base, 'memory-root'), { maxBytes: 4096, homeDir, staleAfterDays }, { maxBytes: 4096 })
+  const ctx = { get: (name: string) => name === 'connection' ? connection : name === 'sessions' ? live : undefined } as unknown as Context
+  registerMemoryApi(ctx, store, join(base, 'memory-root'), { maxBytes: 4096, homeDir, staleAfterDays }, { maxBytes: 4096 }, modes)
 }
 
 async function seedClaude(): Promise<void> {
@@ -82,6 +85,65 @@ afterEach(async () => {
   await fsp.rm(base, { recursive: true, force: true })
 })
 
+it('会话模式仅可在第一次运行前保存', async () => {
+  const cwd = join(base, 'work')
+  const id = 'blank-session' as SessionId
+  const session = Session.create(id, [], { id, cwd, version: SESSION_FORMAT_VERSION, createdAt: 1, isSeeded: false })
+  const live = new Map([[id, session]])
+  const modes = new SessionMemoryModes(join(base, 'memory-root'), key => live.get(key))
+  mount(home, 0, live, modes)
+  const query = `?sessionId=${id}`
+  const route = routes.get(`${BASE}/session.memory-mode`)!
+  const read = () => route(new Request(`http://local${BASE}/session.memory-mode${query}`))
+  const write = (mode: string) => route(new Request(`http://local${BASE}/session.memory-mode${query}`,
+    { method: 'POST', body: JSON.stringify({ mode }) }))
+  expect(await (await read()).json()).toEqual({ mode: 'default', editable: true })
+  expect((await write('unsafe')).status).toBe(400)
+  expect(await (await write('workspace')).json()).toEqual({ mode: 'workspace', editable: true })
+  modes.markStarted(session)
+  expect(await (await read()).json()).toEqual({ mode: 'workspace', editable: false })
+  expect((await write('off')).status).toBe(409)
+  live.delete(id)
+  expect((await read()).status).toBe(404)
+})
+
+it('保存明确的生效时间并随面板返回，编辑内容、续期与恢复会使时间待重新确认', async () => {
+  mount(home)
+  const payload = { name: 'release-setting', type: 'project', scope: 'project', cwd: CWD, description: 'Deploy setting', body: '30 seconds' }
+  const from = Date.UTC(2024, 3, 1, 7)
+  const end = Date.UTC(2024, 4, 1, 7)
+  const save = (fields: Record<string, unknown>) => post('memory.write', { ...payload, ...fields })
+  const read = () => store.read(payload.name, 'project', CWD)
+  expect((await save({ validFromMs: from, validUntilMs: end })).status).toBe(200)
+  const groups = routes.get(`${BASE}/groups.list`)!
+  const list = await groups(new Request(`http://local${BASE}/groups.list?${new URLSearchParams({ cwd: CWD })}`))
+  expect(await list.json()).toMatchObject({ effectiveTimeEditing: true, groups: expect.arrayContaining([expect.objectContaining({ slug: projectKey(CWD),
+    memories: [expect.objectContaining({ name: payload.name, validFromMs: from, validUntilMs: end })],
+  })]) })
+  expect((await save({ pinned: true })).status).toBe(200)
+  expect((await read())?.validFrom).toBe(from)
+  for (const invalid of ['2024-04-01', null, -1, end, Date.now() + 86_400_000]) {
+    expect((await save({ validFromMs: invalid })).status).toBe(400)
+    expect((await read())?.validFrom).toBe(from)
+  }
+  expect((await save({ body: '45 seconds' })).status).toBe(200)
+  expect((await read())?.validFrom).toBeUndefined()
+  expect((await save({ body: '45 seconds', validFromMs: from })).status).toBe(200)
+  expect((await save({ body: '45 seconds', validUntilMs: end + 86_400_000 })).status).toBe(200)
+  expect((await read())?.validFrom).toBeUndefined()
+  expect((await save({ validFromMs: from })).status).toBe(200)
+  expect((await save({ validFromMs: 0 })).status).toBe(200)
+  expect((await read())?.validFrom).toBeUndefined()
+
+  await store.write({ ...payload, type: 'project', validFrom: from, status: 'superseded',
+    supersedes: 'older-setting', supersededBy: 'later-setting' }, 'project', CWD)
+  expect((await save({ status: 'candidate', supersedes: '' })).status).toBe(200)
+  expect(await read()).toMatchObject({ status: 'candidate' })
+  expect((await read())?.validFrom).toBeUndefined()
+  expect((await read())?.supersedes).toBeUndefined()
+  expect((await read())?.supersededBy).toBeUndefined()
+})
+
 it('Web 全文检索返回有界正文和别名摘录，按请求作用域隔离且不计 Agent 读取', async () => {
   mount(home)
   const row = { name: 'shared', type: 'project' as const, description: '回顾记录' }
@@ -110,7 +172,7 @@ it('按工作区返回注入历史及该工作区最近的固化结果', async (
   mount(home)
   const memoryRoot = join(base, 'memory-root')
   await appendAudit(memoryRoot, { ts: 1, sessionId: 'a', cwd: CWD, injected: ['shared'], truncated: [], bytes: 100,
-    items: [{ scope: 'project', name: 'shared', included: true }], frozen: true, budget: 16_384 })
+    projectSlug: projectKey(CWD), items: [{ scope: 'project', name: 'shared', included: true }], frozen: true, budget: 16_384 })
   await appendAudit(memoryRoot, { ts: 2, sessionId: 'b', cwd: '/other', injected: ['shared'], truncated: [], bytes: 90 })
   await appendAudit(memoryRoot, { kind: 'consolidation', ts: 3, cwd: CWD, sessionId: 'a', outcome: 'completed', candidates: 3, written: 1 })
   await appendAudit(memoryRoot, { kind: 'consolidation', ts: 4, cwd: '/other', sessionId: 'b', outcome: 'truncated', candidates: 0, written: 0 })
@@ -121,6 +183,58 @@ it('按工作区返回注入历史及该工作区最近的固化结果', async (
     timeline: [{ sessionId: 'a', budget: 16_384, frozen: true }],
     consolidation: { sessionId: 'a', outcome: 'completed', candidates: 3, written: 1 },
   })
+})
+
+it('旧库归属需要确认并只能认领一次，复制时保留原件和当前同名记录', async () => {
+  const flat = 'D:/workspace/repo-docs'
+  const nested = 'D:/workspace/repo/docs'
+  const slug = legacyProjectKey(flat)
+  const legacy = join(base, 'memory-root', slug)
+  const legacyRecord = { scope: 'project' as const, type: 'project' as const, status: 'verified' as const,
+    description: 'original note', body: 'legacy-only proof', evidence: { sessionId: 'origin', quote: 'old evidence' } }
+  await fsp.mkdir(legacy, { recursive: true })
+  const original = serializeMemory({ ...legacyRecord, name: 'original' })
+  await fsp.writeFile(join(legacy, 'original.md'), original)
+  await fsp.writeFile(join(legacy, 'existing.md'), serializeMemory({ ...legacyRecord, name: 'existing' }))
+  await fsp.writeFile(join(legacy, 'damaged.md'), 'invalid')
+  await fsp.writeFile(join(legacy, 'MEMORY.md'), '- [original](original.md) — old index')
+  await store.write({ name: 'existing', description: 'new note', type: 'project', body: 'preserve this' }, 'project', flat)
+  mount(home)
+  const groups = routes.get(`${BASE}/groups.list`)!
+  const list = async (cwd: string) => (await groups(new Request(`http://local${BASE}/groups.list?${new URLSearchParams({ cwd })}`))).json()
+  expect(await list(flat)).toMatchObject({ legacyProject: { slug, state: 'available' }, groups: expect.arrayContaining([expect.objectContaining({ slug, legacy: true })]) })
+  expect((await store.listAllScopes()).map(row => row.name)).toEqual(['existing'])
+  expect(store.readIndexSync('project', nested)).toBeNull()
+  expect((await post('project.legacy.adopt', { cwd: flat, slug })).status).toBe(400)
+  expect((await post('project.legacy.adopt', { cwd: flat, slug: '../elsewhere', confirmed: true })).status).toBe(409)
+  expect(await store.read('original', 'project', flat)).toBeNull()
+
+  const first = await post('project.legacy.adopt', { cwd: flat, slug, confirmed: true })
+  expect(first.status).toBe(200)
+  const receipt = await first.json()
+  expect(receipt).toEqual({ copied: 1, conflicts: ['existing'], skipped: 1 })
+  expect((await store.read('existing', 'project', flat))?.body).toBe('preserve this')
+  expect(await store.read('original', 'project', flat)).toMatchObject(legacyRecord)
+  expect(await fsp.readFile(join(legacy, 'original.md'), 'utf8')).toBe(original)
+  expect(store.readIndexSync('project', flat)).toContain('original note')
+  expect((await (await post('library.search', { query: 'legacy-only', user: false, cwd: nested })).json()).hits).toEqual([])
+  expect(await list(nested)).toMatchObject({ legacyProject: { slug, state: 'claimed' } })
+  expect((await post('project.legacy.adopt', { cwd: nested, slug, confirmed: true })).status).toBe(409)
+  expect(await (await post('project.legacy.adopt', { cwd: flat, slug, confirmed: true })).json()).toEqual(receipt)
+})
+
+it('两个工作区同时确认同一个旧目录时只有一方取得记录', async () => {
+  const paths = ['/work/repo-docs', '/work/repo/docs']
+  const slug = legacyProjectKey(paths[0]!)
+  const legacy = join(base, 'memory-root', slug)
+  await fsp.mkdir(legacy, { recursive: true })
+  await fsp.writeFile(join(legacy, 'record.md'), serializeMemory({ name: 'record', type: 'project', description: 'legacy', body: 'original' }))
+  mount(home)
+  const replies = await Promise.all(paths.map(cwd => post('project.legacy.adopt', { cwd, slug, confirmed: true })))
+  expect(replies.map(response => response.status).sort()).toEqual([200, 409])
+  const records = await Promise.all(paths.map(cwd => store.read('record', 'project', cwd)))
+  expect(records.filter(Boolean)).toHaveLength(1)
+  expect(records[replies.findIndex(response => response.ok)]?.body).toBe('original')
 })
 
 it('记忆详情数据区分文件存在与当前磁盘索引存在', async () => {

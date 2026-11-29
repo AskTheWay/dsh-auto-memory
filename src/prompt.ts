@@ -116,7 +116,7 @@ export function renderMemoryIndexDetail(store: MemoryStore, config: Config, cwd:
     const hasQuery = query !== undefined && query.trim().length > 0
     const keywordsByName = new Map<string, string>()
     if (hasQuery) {
-      for (const record of store.listAllSync(cwd)) {
+      for (const record of store.listAllSync(cwd, config.enableUserScope)) {
         if (record.keywords?.length) keywordsByName.set(`${record.scope}:${record.name}`, record.keywords.join(' '))
       }
     }

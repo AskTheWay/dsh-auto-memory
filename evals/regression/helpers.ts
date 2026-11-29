@@ -1,7 +1,5 @@
 /**
- * L0 评测共用的合成记忆构造器(确定性,无 LLM)。
- * 供 index-budget / injection-snr / eviction-correctness / link-expansion 使用,
- * 也是未来 L1/L3 合成数据集(harness-sessions)的地基。
+ * 工程与预算回归共用的合成记忆构造器(确定性,无 LLM)。
  */
 
 import { promises as fsp } from 'node:fs'

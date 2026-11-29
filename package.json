@@ -1,7 +1,7 @@
 {
   "name": "dsh-auto-memory",
   "version": "1.11.0",
-  "description": "Auditable memory for DeepSeek Harness: 4-state trust machine + verbatim evidence chains + recall funnel + 4-layer evals. Plain Markdown, zero servers, zero embeddings.",
+  "description": "Auditable memory for DeepSeek Harness with trust states, verbatim evidence, and measured recall. Plain Markdown, zero servers, zero embeddings.",
   "type": "module",
   "license": "MIT",
   "main": "lib/index.js",
@@ -23,6 +23,9 @@
   "scripts": {
     "build": "tsdown",
     "test": "vitest run",
+    "eval:budget": "vitest run --reporter=dot evals/regression/index-budget.spec.ts evals/regression/injection-snr.spec.ts",
+    "eval:recall": "node evals/runners/recall-ranking.mjs && node evals/runners/evidence-recall.mjs && node evals/runners/procedure-reuse.mjs",
+    "eval:model": "node evals/runners/model-smoke.mjs",
     "prepare": "tsdown"
   },
   "dependencies": {
