@@ -8,6 +8,8 @@ page (generated from this file at publish time).
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-11-30
+
 ### Changed
 
 - Evaluation entry points now use task names. Current budget checks use the product’s 16 KiB default, and live model smoke is limited to eight requests on fixed synthetic fixtures. Earlier results are kept in the evaluation archive.

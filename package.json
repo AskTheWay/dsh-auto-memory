@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-memory",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Auditable memory for DeepSeek Harness with trust states, verbatim evidence, and measured recall. Plain Markdown, zero servers, zero embeddings.",
   "type": "module",
   "license": "MIT",
