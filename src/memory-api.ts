@@ -41,6 +41,8 @@ import { USER_SCOPE_DIR } from './types.ts'
 export interface PanelMemory {
   name: string
   procedure?: true
+  event?: true
+  occurredOn?: string
   title?: string
   description: string
   type: MemoryType
@@ -148,6 +150,7 @@ async function readGroup(
       description: record.description,
       type: record.type,
       ...(record.procedure === true ? { procedure: true } : {}),
+      ...(record.event === true ? { event: true, occurredOn: record.occurredOn } : {}),
       pinned: record.pinned === true,
       disabled: record.disabled === true,
       stale: isStale(record, staleAfterDays(), now),

@@ -21,7 +21,7 @@ Say *"Remember: I'm a Python backend engineer preparing for interviews"* today �
 open a brand-new session tomorrow, ask *"what do you know about me?"*, and it
 **remembers**.
 
-![dsh-auto-memory — persistent memory for DeepSeek Harness](imgs/img-1.png)
+![Memory Library with event timeline and source evidence](imgs/img-1.png)
 
 ---
 
@@ -122,7 +122,21 @@ bridges.
 
 The library searches body text and keywords in user memory and the current workspace. Record details show whether the file is listed in the current index. The activity tab filters by workspace and shows the budget and snapshot phase for each recorded injection, as well as the most recent automatic consolidation result.
 
-![The memory panel: injection stats, trust badges, import/export](imgs/image-2.png)
+![Injection log with budget chart and the latest consolidation](imgs/image-2.png)
+
+### Session memory and worktree references
+
+In **Memory Library → Session memory**, select a blank DSH session before sending its first message, choose a mode, and save.
+
+| Mode | Access |
+| --- | --- |
+| Default | Automatically use the current workspace and enabled user memory. The Agent may explicitly search another project using `scope: "cross_project"` or an approved same-repository worktree using `scope: "worktree"`. |
+| Workspace only | Limit injection, memory tools, and consolidation to the current workspace. |
+| Disable memory | Turn off this plugin’s injection, memory tools, and automatic consolidation for the session. |
+
+To reuse memory from another local worktree of the same Git repository, open **Memory Library → Same-repo worktree**. Choose an open session in the receiving workspace, select the source worktree, and choose **Save link**. The one-way link is saved for the receiving workspace. In default mode, ask the Agent to search that worktree; it can read the source records on demand. The linked workspace stays separate from automatic injection and ordinary search.
+
+A different repository can still be consulted explicitly in default mode. For example, ask “Search project A for deployment rollback experience.” The Agent can call `memory_search({ query: "deployment rollback", scope: "cross_project", project: "project-a" })` and read the result using the returned project ID. Both reference paths are read-only.
 
 ## Import from Claude Code — and take it back
 

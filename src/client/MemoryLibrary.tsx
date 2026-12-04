@@ -4,6 +4,7 @@ import type { LibrarySearchHit } from '../recall.ts'
 import { buildMemoryHistory } from '../memory-history.ts'
 import { parseProcedure, PROCEDURE_SECTIONS } from '../procedure.ts'
 import { MemoryHistory } from './MemoryHistory.tsx'
+import { EventTimeline, eventMonthKey } from './EventTimeline.tsx'
 import { PanelDialog } from './PanelDialog.tsx'
 import {
   entryKey, entryTitle, formatBytes, formatDate, groupName, Icon, localDateTimeValue, matchesStatus, memoryStatuses, parseLocalDateTime,
@@ -40,6 +41,8 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState('all')
   const [kind, setKind] = useState('all')
+  const [month, setMonth] = useState('all')
+  const timeline = kind === 'event'
   const [status, setStatus] = useState('all')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [showDetail, setShowDetail] = useState(false)
@@ -81,18 +84,26 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
     ? currentSearch.hits.map(hit => [JSON.stringify([hit.scope, hit.slug, hit.name]), hit])
     : []), [currentSearch])
 
-  const results = useMemo(() => groups
+  const filtered = useMemo(() => groups
     .filter(group => scope === 'all' || group.scope === scope || (scope === 'current' && group.current)
       || scope === `workspace:${group.key}`)
     .toSorted((a, b) => Number(b.current === true) - Number(a.current === true)
       || Number(b.scope === 'user') - Number(a.scope === 'user'))
     .map(group => ({ group, memories: group.memories.filter(memory =>
-      (kind === 'all' || (kind === 'procedure' ? memory.procedure === true : memory.type === kind))
+      (kind === 'all' || (kind === 'event' ? memory.event === true : kind === 'procedure' ? memory.procedure === true : memory.type === kind))
       && matchesStatus(memory, status)
       && (!needle || `${entryTitle(memory)}\n${memory.description}\n${memory.name}`.toLowerCase().includes(needle)
         || searchHits.has(JSON.stringify([group.scope, group.slug, memory.name]))),
     ) }))
     .filter(result => result.memories.length > 0), [groups, scope, kind, status, needle, searchHits])
+
+  const timelineRecords = useMemo(() => timeline ? filtered.flatMap(row => row.memories) : [], [timeline, filtered])
+  const results = useMemo(() => timeline ? filtered.map(row => ({
+    group: row.group,
+    memories: row.memories.filter(memory => month === 'all' || eventMonthKey(memory) === month)
+      .toSorted((a, b) => (b.occurredOn ?? '').localeCompare(a.occurredOn ?? '')
+        || (b.createdMs ?? 0) - (a.createdMs ?? 0) || a.name.localeCompare(b.name)),
+  })).filter(row => row.memories.length > 0) : filtered, [filtered, month, timeline])
 
   const matches = results.reduce((n, row) => n + row.memories.length, 0)
   const first = results[0]
@@ -128,6 +139,7 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
     setQuery('')
     setScope('all')
     setKind('all')
+    setMonth('all')
     setStatus('all')
     setSelectedKey(entryKey(target.group, target.memory.name))
     setDeleteKey(null)
@@ -163,6 +175,7 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
     setQuery('')
     setScope('all')
     setKind('all')
+    setMonth('all')
     setStatus('all')
     setShowDetail(false)
   }
@@ -205,13 +218,13 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
         <Icon name="search" size={16} />
         <input ref={searchRef} type="search" name="memory-search" autoComplete="off" spellCheck={false} maxLength={256}
           value={query} placeholder={t('searchPlaceholder')} aria-label={t('searchPlaceholder')}
-          disabled={editing !== null} onChange={event => { setQuery(event.target.value); setShowDetail(false); setDeleteKey(null) }} />
+          disabled={editing !== null} onChange={event => { setQuery(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }} />
         {query && <button type="button" className="dam-icon-btn" aria-label={t('clearSearch')} disabled={editing !== null}
-          onClick={() => { setQuery(''); setShowDetail(false); searchRef.current?.focus() }}><Icon name="close" size={14} /></button>}
+          onClick={() => { setQuery(''); setMonth('all'); setShowDetail(false); searchRef.current?.focus() }}><Icon name="close" size={14} /></button>}
       </div>
       <div className="dam-filters">
         <select className="dam-select" aria-label={t('scopeFilter')} value={scope} disabled={editing !== null}
-          onChange={event => { setScope(event.target.value); setShowDetail(false); setDeleteKey(null) }}>
+          onChange={event => { setScope(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
           <option value="all">{t('allScopes')}</option>
           <option value="user">{t('userScopeShort')}</option>
           <option value="current">{t('currentScope')}</option>
@@ -221,13 +234,14 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
           </optgroup>}
         </select>
         <select className="dam-select" aria-label={t('typeFilter')} value={kind} disabled={editing !== null}
-          onChange={event => { setKind(event.target.value); setShowDetail(false); setDeleteKey(null) }}>
+          onChange={event => { setKind(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
           <option value="all">{t('allTypes')}</option>
+          {groups.some(group => group.memories.some(memory => memory.event)) && <option value="event">{t('eventTimeline')}</option>}
           {Object.entries(memoryTypes).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
           {groups.some(group => group.memories.some(memory => memory.procedure)) && <option value="procedure">{t('procedureLabel')}</option>}
         </select>
         <select className="dam-select" aria-label={t('statusFilter')} value={status} disabled={editing !== null}
-          onChange={event => { setStatus(event.target.value); setShowDetail(false); setDeleteKey(null) }}>
+          onChange={event => { setStatus(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
           <option value="all">{t('allStatuses')}</option>
           {Object.entries(memoryStatuses).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
         </select>
@@ -237,11 +251,14 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
       : currentSearch !== null && 'failed' in currentSearch ? 'searchBodyFailed'
         : !needsSearch ? 'searchMetadataOnly' : 'searchBodyScope')}</p>}
 
+    {timeline && timelineRecords.length > 0 && <EventTimeline t={t} records={timelineRecords} value={month} disabled={editing !== null}
+      onChange={value => { setMonth(value); setShowDetail(false); setDeleteKey(null) }} />}
+
     {total === 0 ? <div className="dam-empty">
       <h2>{t('emptyTitle')}</h2><p>{t('emptyLibrary')}</p>
       <button type="button" className="dam-btn" onClick={onImport}>{t('importBtn')}</button>
     </div> : matches === 0 && !editing ? <div className="dam-empty">
-      <h2>{t(searching ? 'searchingBodies' : 'noSearchHits')}</h2>
+      <h2>{t(searching ? 'searchingBodies' : timeline ? 'eventNoMatches' : 'noSearchHits')}</h2>
       <button type="button" className="dam-btn" onClick={resetFilters}>{t('clearFilters')}</button>
     </div> : <div className="dam-library-grid" data-detail={showDetail ? 'open' : 'closed'}>
       <section className="dam-record-list" aria-label={t('resultList')}>
@@ -268,7 +285,7 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
                   <span className="dam-record-title">
                     <span className="dam-ellipsize">{entryTitle(memory)}</span>{memory.pinned && <Icon name="pin" size={13} />}
                   </span>
-                  <span className="dam-record-summary"><span className="dam-record-kind">{memory.procedure ? t('procedureLabel') : memoryTypeLabel(memory.type, t)}</span><span className="dam-ellipsize" title={summary}>{summary}</span></span>
+                  <span className="dam-record-summary"><span className="dam-record-kind">{memory.event ? memory.occurredOn ?? t('eventUnknownDate') : memory.procedure ? t('procedureLabel') : memoryTypeLabel(memory.type, t)}</span><span className="dam-ellipsize" title={summary}>{summary}</span></span>
                 </span>
                 <MemoryStatus memory={memory} t={t} />
                 <span className="dam-record-reads">{memory.reads}</span>
@@ -284,7 +301,7 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
           <header className="dam-inspector-head">
             <div className="dam-inspector-location"><Icon name={entry.group.scope === 'user' ? 'user' : 'folder'} size={14} />
               <span className="dam-ellipsize" title={entry.group.slug}>{groupName(entry.group, workspaceCwd, t)}</span>
-              <span className="dam-inspector-kind" data-kind={entry.memory.type}>{entry.memory.procedure ? t('procedureLabel') : memoryTypeLabel(entry.memory.type, t)}</span></div>
+              <span className="dam-inspector-kind" data-kind={entry.memory.type}>{entry.memory.event ? t('trackedEvent') : entry.memory.procedure ? t('procedureLabel') : memoryTypeLabel(entry.memory.type, t)}</span></div>
             <h2 ref={headingRef} tabIndex={-1}>{entryTitle(entry.memory)}</h2>
             {entry.memory.description ? <p>{entry.memory.description}</p> : null}
           </header>
@@ -293,6 +310,8 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
             effectiveTimeEditing={effectiveTimeEditing} busy={busy} onCancel={finishEdit}
             onSave={async patch => { if (await update(patch, false)) finishEdit() }} /> : <>
             <dl className="dam-record-facts">
+              {entry.memory.event && <div><dt>{t('eventOccurredOn')}</dt><dd>{entry.memory.occurredOn
+                ? <time dateTime={entry.memory.occurredOn}>{entry.memory.occurredOn}</time> : t('eventUnknownDate')}</dd></div>}
               <div><dt>{t('memoryState')}</dt><dd className="dam-detail-states"><MemoryStatus memory={entry.memory} t={t} includeTrust /></dd></div>
               <div><dt>{t('memoryReads')}</dt><dd>{entry.memory.reads}</dd></div>
               {(entry.memory.legacyReads ?? 0) > 0 && <div><dt>{t('memoryLegacyReads')}</dt><dd>{entry.memory.legacyReads}</dd></div>}

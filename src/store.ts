@@ -22,6 +22,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { writeFileAtomic, withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import { isMemoryTimestamp } from './memory-history.ts'
 import { availableForRecall, parseProcedure } from './procedure.ts'
+import { isEventDate } from './event-date.ts'
 import type { MemoryEvidence, MemoryOrigin, MemoryRecord, MemoryScope, MemoryStatus, MemoryType } from './types.ts'
 import { USER_SCOPE_DIR } from './types.ts'
 
@@ -216,7 +217,7 @@ export function parseMemory(raw: string, scope: MemoryScope): MemoryRecord | nul
   try {
     const fm = parseFrontmatter(raw)
     if (!fm) return null
-    const { name, description, type, title, created, updated, lastRead, reads, legacyReads, legacyLastRead, pinned, importance, disabled, origin, status, evidence, supersededBy, supersedes, validFrom, validUntil, keywords, procedure } = fm.data
+    const { name, description, type, title, created, updated, lastRead, reads, legacyReads, legacyLastRead, pinned, importance, disabled, origin, status, evidence, supersededBy, supersedes, validFrom, validUntil, keywords, procedure, event, occurredOn } = fm.data
     if (typeof name !== 'string' || typeof description !== 'string' || description.trim().length === 0) return null
     const parsedType = type === undefined ? 'reference' : asMemoryType(String(type))
     const asMs = (value: unknown): number | undefined =>
@@ -256,6 +257,7 @@ export function parseMemory(raw: string, scope: MemoryScope): MemoryRecord | nul
       type: parsedType,
       body: fm.body.trim(),
       ...(procedure === true ? { procedure: true } : {}),
+      ...(event === true && procedure !== true ? { event: true as const, ...(isEventDate(occurredOn) ? { occurredOn } : {}) } : {}),
       scope,
       ...(pinned === true ? { pinned: true } : {}),
       ...(disabled === true ? { disabled: true } : {}),
@@ -288,6 +290,7 @@ export function serializeMemory(record: Omit<MemoryRecord, 'scope'>): string {
     description: record.description,
     type: record.type,
     ...(record.procedure === true ? { procedure: true } : {}),
+    ...(record.event === true ? { event: true, ...(isEventDate(record.occurredOn) ? { occurredOn: record.occurredOn } : {}) } : {}),
     ...(record.pinned === true ? { pinned: true } : {}),
     ...(record.disabled === true ? { disabled: true } : {}),
     ...(record.importance !== undefined ? { importance: record.importance } : {}),
@@ -559,6 +562,8 @@ export { descriptionSimilarity } from './matching.ts'
 export interface MemoryWriteInput extends Omit<MemoryRecord, 'scope' | 'origin'> {
   /** 导入桥专用:目标层已有同名记忆时放弃写入(锁内判定,返回 null)。 */
   onlyIfAbsent?: boolean
+  /** Compare source evidence under the write lock before correcting an event draft. */
+  expectedEventEvidence?: MemoryEvidence
   origin?: Omit<MemoryOrigin, 'hash'>
 }
 
@@ -781,6 +786,10 @@ export class MemoryStore {
       // 文件(审查 major:同名候选 create 路径会覆写 superseded 文件使其重新
       // 注入)——superseded 只能经用户面板 restore 离开
       if (record.onlyIfAbsent === true && existing !== null) return
+      const expected = record.expectedEventEvidence
+      if (expected !== undefined && (existing?.event !== true || existing.status !== 'candidate'
+        || existing.disabled === true || existing.evidence?.sessionId !== expected.sessionId
+        || existing.evidence?.quote !== expected.quote)) return
       // 可信状态与证据链(1.0.0,审查后统一单点语义):
       // - 调用方显式传 status → 按传入值(面板 verify/dispute/restore 是唯一
       //   人工流转入口;固化候选自带 candidate/disputed)
@@ -803,6 +812,12 @@ export class MemoryStore {
       const contentChanged = existing !== null
         && (existing.description !== description || existing.body !== body || existing.type !== record.type)
       const procedure = record.procedure === true || existing?.procedure === true
+      const event = record.event === true || existing?.event === true
+      if (event && procedure) throw new Error('An event cannot also be a procedure.')
+      if (record.occurredOn !== undefined && (!event || !isEventDate(record.occurredOn))) {
+        throw new Error('Event date must be in YYYY-MM-DD form.')
+      }
+      const occurredOn = record.occurredOn ?? existing?.occurredOn
       const procedureChanged = procedure && (existing?.procedure !== true || contentChanged || title !== existing?.title)
       // #19 superseded 复活守卫(审查 major):固化候选(sanitize 恒带 status
       // 'candidate')不允许覆写 superseded 文件——create 路径的同名候选会把它
@@ -845,7 +860,7 @@ export class MemoryStore {
         ? { ...record.origin, hash: contentFingerprint({ description, type: record.type, body }) }
         : existing?.origin
       // origin/onlyIfAbsent 是 write 入参专用字段,不落盘;先剥离再展开
-      const fields: Omit<MemoryRecord, 'scope' | 'origin'> = record
+      const { origin: originInput, onlyIfAbsent: _onlyIfAbsent, expectedEventEvidence: _expectedEventEvidence, ...fields } = record
       // 有效期透传(1.6.0):显式传值优先(0 = 清除哨兵);未传继承 existing
       // ——置顶/停用等元数据写不得剥掉既有保质期(与 pinned 同款继承纪律)
       const validUntil = record.validUntil !== undefined
@@ -875,6 +890,8 @@ export class MemoryStore {
         ...(supersededBy !== undefined ? { supersededBy } : {}),
         ...(supersedes !== undefined ? { supersedes } : {}),
         ...(procedure ? { procedure: true } : {}),
+        ...(event ? { event: true } : {}),
+        ...(occurredOn !== undefined ? { occurredOn } : {}),
         ...(title !== undefined ? { title: sanitizeContent(title) } : {}),
         description,
         body,

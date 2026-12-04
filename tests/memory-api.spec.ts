@@ -366,3 +366,20 @@ describe('groups.list 显示逻辑(0.10.0)', () => {
     expect(body.groups.flatMap(group => group.memories).find(memory => memory.name === 'ancient')?.stale).toBe(true)
   })
 })
+
+it('事件元数据经 Web 列表回传，区分日期未知和普通事实', async () => {
+  mount(home)
+  const baseRecord = { type: 'project' as const, body: 'Source body', description: 'Example record' }
+  await store.write({ ...baseRecord, name: 'march-event', event: true, occurredOn: '2026-03-05' }, 'project', CWD)
+  await store.write({ ...baseRecord, name: 'undated-event', event: true }, 'project', CWD)
+  await store.write({ ...baseRecord, name: 'regular-note' }, 'project', CWD)
+  const route = routes.get(`${BASE}/groups.list`)!
+  const response = await route(new Request(`http://local${BASE}/groups.list?${new URLSearchParams({ cwd: CWD })}`))
+  expect(response.ok).toBe(true)
+  const { groups } = await response.json()
+  const memories = groups.find((group: { slug: string }) => group.slug === projectKey(CWD)).memories
+  expect(memories.find((memory: { name: string }) => memory.name === 'march-event')).toMatchObject({ event: true, occurredOn: '2026-03-05' })
+  expect(memories.find((memory: { name: string }) => memory.name === 'undated-event')).toMatchObject({ event: true })
+  expect(memories.find((memory: { name: string }) => memory.name === 'undated-event')).not.toHaveProperty('occurredOn')
+  expect(memories.find((memory: { name: string }) => memory.name === 'regular-note')).not.toHaveProperty('event')
+})

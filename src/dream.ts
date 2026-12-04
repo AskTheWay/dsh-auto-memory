@@ -190,7 +190,7 @@ export function registerDreaming(ctx: Context, store: MemoryStore, rootDir: stri
           // 只对"当前在注入视图里"的记忆提建议(审查 minor 修复:superseded/
           // disabled 进建议会产生合并进隐藏记录/改写谱系/promote 无感失效)
           const nowMs = Date.now()
-          const active = all.filter(r => r.disabled !== true
+          const active = all.filter(r => r.event !== true && r.disabled !== true
             && r.status !== 'disputed' && r.status !== 'superseded'
             && !isExpired(r, nowMs))
           if (active.length < 4) { await writeState(rootDir, { lastRun: nowMs, sessionsEnded: 0 }); return }
@@ -207,7 +207,8 @@ export function registerDreaming(ctx: Context, store: MemoryStore, rootDir: stri
           const finish = assembler.finish
           if (finish.kind !== 'stop' && finish.kind !== 'max-tokens') return
           const text = assembler.blocks().filter((b): b is { type: 'text', text: string } => b.type === 'text').map(b => b.text).join('\n')
-          let proposals = parseProposals(text, fingerprint)
+          const activeNames = new Set(active.map(r => r.name))
+          let proposals = parseProposals(text, fingerprint).filter(proposal => proposal.targets.every(name => activeNames.has(name)))
           // 确定性近重复补充(未与 LLM 建议重叠的)
           const llmPairs = new Set(proposals.flatMap(p => p.targets))
           for (const pair of deterministicMergeCandidates(active)) {

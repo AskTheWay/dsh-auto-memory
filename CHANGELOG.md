@@ -8,6 +8,18 @@ page (generated from this file at publish time).
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-04
+
+### Added
+
+- Memory Library includes an event timeline with monthly counts, filtering for undated events, and source excerpts. Event occurrence dates appear separately from update and effective dates.
+- Automatic consolidation saves separate occurrences when users explicitly track a topic. Each event retains a quote from the user. Replayed evidence avoids duplicate entries, and explicit corrections can update the relevant draft.
+- `memory_search` supports `eventOnly`, `occurredFrom`, and `occurredThrough`. Event ranking also uses the original quote, so it can match when the saved summary uses a different language.
+
+### Evaluation
+
+- Archived a paired six-question LongMemEval-S replay for v1.12.0 with 4 KiB, 16 KiB, and untruncated index budgets.
+
 ## [1.12.0] - 2026-11-30
 
 ### Changed

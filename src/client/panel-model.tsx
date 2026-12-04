@@ -10,6 +10,8 @@ export type Translate = (key: PluginMemoryLocaleKey, params?: Record<string, str
 export interface PanelMemory {
   name: string
   procedure?: true
+  event?: true
+  occurredOn?: string
   title?: string
   description: string
   type: string

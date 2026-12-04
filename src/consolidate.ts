@@ -19,6 +19,7 @@
  * - 已知限制(接受):进程崩溃时未固化的缓冲丢失,已有记忆不受影响。
  */
 
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 // 类型:SessionEvent(事件判别联合)与 Agent/AgentOptions 的声明合并
 import type { Session } from '@deepseek-ai/dsh-session'
@@ -31,6 +32,7 @@ import { normalizeName, asMemoryType, DEFAULT_IMPORTANCE } from './store.ts'
 import { decideConsolidationAction, detectContradictions, words } from './matching.ts'
 import { collectInstructionDigest } from './instructions.ts'
 import { parseProcedure } from './procedure.ts'
+import { isEventDate } from './event-date.ts'
 import type { MemoryEvidence, MemoryScope, MemoryStatus, MemoryType, SessionMemoryMode } from './types.ts'
 import type { ConsolidationRun } from './audit.ts'
 
@@ -74,6 +76,9 @@ export interface RawCandidate {
   type?: unknown
   body?: unknown
   procedure?: unknown
+  event?: unknown
+  occurredOn?: unknown
+  correctsEvent?: unknown
   scope?: unknown
   importance?: unknown
   /** 支撑该事实的转写逐字摘录(1.0.0;宽松校验,坏值只丢 evidence 不丢整条)。 */
@@ -92,6 +97,9 @@ export interface SanitizedCandidate {
   type: MemoryType
   body: string
   procedure?: true
+  event?: true
+  occurredOn?: string
+  correctsEvent?: string
   scope: MemoryScope
   /** 重要度 1-10(固化模型显式打分;非法或缺省时回退类型缺省,由 store 兜底)。 */
   importance?: number
@@ -204,7 +212,7 @@ export function isChitchat(text: string): boolean {
  * 还会再查一次 description,双保险幂等)。evidence 走调用点传入的
  * sessionId + LLM 摘录。返回 null 表示丢弃。
  */
-export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, opts?: { sessionId?: string; transcript?: string }): SanitizedCandidate | null {
+export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, opts?: { sessionId?: string; transcript?: string; userTurns?: readonly string[] }): SanitizedCandidate | null {
   try {
     const name = normalizeName(String(raw.name ?? ''))
     const description = String(raw.description ?? '').trim().slice(0, 160)
@@ -246,11 +254,19 @@ export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, o
       ? { sessionId, quote }
       : undefined
     const procedure = raw.procedure === true
+    const event = raw.event === true
+    const occurredOn = isEventDate(raw.occurredOn) ? raw.occurredOn : undefined
+    const correction = event && typeof raw.correctsEvent === 'string' ? raw.correctsEvent.trim() : undefined
+    if (event && (procedure || disputed || evidence === undefined || typeof raw.evidence !== 'string'
+      || raw.evidence.trim().length > 400
+      || !opts?.userTurns?.some(turn => turn.replace(/\s+/g, ' ').includes(evidence.quote.replace(/\s+/g, ' '))))) return null
+    if (correction !== undefined && !/^event-[a-f0-9]{32}$/.test(correction)) return null
     if (procedure && (type !== 'feedback' || originalBody.length > 2000 || parseProcedure(body) === undefined || evidence === undefined
       || !transcript?.replace(/\s+/g, ' ').includes(evidence.quote.replace(/\s+/g, ' ')))) return null
     return {
       name, title, description, type, body, scope, status,
       ...(procedure ? { procedure: true } : {}),
+      ...(event ? { event: true as const, occurredOn, correctsEvent: correction } : {}),
       ...(evidence !== undefined ? { evidence } : {}),
       ...(importance !== undefined ? { importance } : {}),
       ...(validUntilDays !== undefined ? { validUntilDays } : {}),
@@ -268,7 +284,7 @@ export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, o
  * 已记载的约束,避免把"代码注释用中文"这类稳定约束再固化成记忆(分诊规则:
  * 人写稳定约束→AGENTS.md,模型动态事实→记忆,同一事实只落一处)。
  */
-export function buildConsolidationPrompt(existingNames: string[], transcript: string, maxMemories: number, instructionsDigest?: string): string {
+export function buildConsolidationPrompt(existingNames: string[], transcript: string, maxMemories: number, instructionsDigest?: string, knownEvents?: string): string {
   const known = existingNames.length > 0 ? existingNames.join(', ') : '(none)'
   const instructions = instructionsDigest !== undefined && instructionsDigest.trim().length > 0
     ? `The workspace instruction files below are ALREADY injected into every session of this
@@ -292,7 +308,19 @@ ${instructions}- Persist: who the user is (role, expertise, durable preferences)
   AGENTS.md, session-specific context, anything the workspace instructions above
   already record.
 - Existing memories (do not duplicate them): ${known}
-- If a fact UPDATES an existing memory, output it with that memory's EXACT
+- Exception for a user-tracked series: record a completed occurrence that the USER
+  explicitly asks to remember/track, or describes while explicitly tracking that
+  topic. Ignore incidental amounts, hypotheticals, and guesses by the assistant.
+  Return one item per occurrence, with "event":true, the topic and observed value
+  with units in the description/body, and an exact USER quote covering the topic
+  and value together when available. Preserve the original topic wording as a keyword.
+  Include "occurredOn":"YYYY-MM-DD" only when an exact day is supported. Keep
+  imprecise or relative timing in the body without guessing the day.
+  Do not replace a different occurrence on the same topic. Only when the USER
+  explicitly corrects the same occurrence, add "correctsEvent" with its exact
+  saved name. If the correction's target is unclear, omit that item.
+  Saved events available for correction: ${knownEvents || '(none)'}
+- If a non-event fact UPDATES an existing memory, output it with that memory's EXACT
   existing name — reusing the name replaces the old version; a new name
   creates a duplicate.
 - Output AT MOST ${maxMemories} items. If nothing is worth persisting, output [].
@@ -311,8 +339,8 @@ ${instructions}- Persist: who the user is (role, expertise, durable preferences)
   ## Steps, ## Verification, ## Source (or ## 前置条件, ## 步骤, ## 验证, ## 来源).
   Quote the observed result as evidence. These drafts await human review.
 
-Return ONLY a JSON array of items with the fields below and the optional
-"procedure" flag described above:
+Return ONLY a JSON array of items with the fields below and any optional
+procedure and tracked-event fields described above:
 {"name":"kebab-case-id","title":"short human heading","description":"one line <=160 chars","type":"user|feedback|project|reference","body":"the fact in markdown; for feedback include **Why:** and **How to apply:** lines","scope":"project","importance":5,"validUntilDays":90,"keywords":["alias1","alias2"],"evidence":"1-2 sentence VERBATIM quote from the transcript that supports this fact"}
 "evidence" must be copied word-for-word from the transcript above — do not
 paraphrase. If you cannot quote a supporting line, do not output that item.
@@ -469,10 +497,13 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         // 软降级形态:不硬排除,"上网查完让我记住结论"仍合法)
         const pollutionNote = pollutionNoteFor(cap.polluted)
         const prompt = buildConsolidationPrompt(
-          existing.map(r => r.name),
+          existing.filter(r => !r.event).map(r => r.name),
           pollutionNote + cap.lines.join('\n\n'),
           options.autoSummarizeMaxMemories,
           digest,
+          existing.filter(r => r.event && r.status === 'candidate' && !r.disabled)
+            .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0)).slice(0, 20)
+            .map(r => JSON.stringify({ name: r.name, scope: r.scope, occurredOn: r.occurredOn, description: r.description })).join('\n'),
         )
         const assembler = new BlockAssembler()
         const request: GenerateOptions = {
@@ -512,9 +543,10 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           return
         }
         candidateCount = candidates.length
+        const userTurns = cap.lines.filter(line => line.startsWith('USER: ')).map(line => line.slice(6))
         for (const raw of candidates) {
           if (written >= options.autoSummarizeMaxMemories) break
-          const candidate = sanitizeCandidate(raw, userScope, { sessionId: agent.session.id, transcript: cap.lines.join('\n\n') })
+          const candidate = sanitizeCandidate(raw, userScope, { sessionId: agent.session.id, transcript: cap.lines.join('\n\n'), userTurns })
           if (candidate === null) continue
           // 污染会话软封顶(1.8.0):identity 级权威(7-10)应只来自用户直述;
           // 有效分 = 显式打分 ?? 类型缺省(user=7/feedback=8)——封顶必须覆盖
@@ -533,10 +565,32 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           // #17 价值门槛:update 命中豁免(echo 复述刷新 recency 锚,拦掉会
           // 加速既有记忆衰减);create 才按有效分/闲聊过滤——判定复用同一
           // decision(审查 minor:每候选重复跑两次 decideConsolidationAction)
-          const sameKind = existingAll.filter(record => record.procedure === candidate.procedure)
+          if (candidate.event && candidate.evidence) {
+            const { correctsEvent, ...event } = withValidUntil(candidate)
+            const target = correctsEvent === undefined ? undefined : existingAll.find(record =>
+              record.name === correctsEvent && record.scope === event.scope && record.event)
+            if (correctsEvent !== undefined && (target?.status !== 'candidate' || !target.evidence || target.disabled)) continue
+            if (target?.evidence?.quote === candidate.evidence.quote) continue
+            if (target === undefined && ((event.importance ?? DEFAULT_IMPORTANCE[event.type]) < options.minImportance
+              || isChitchat(event.body))) continue
+            // The source quote identifies an occurrence across extraction retries. The title remains human-readable.
+            const id = createHash('sha256').update(JSON.stringify([
+              event.occurredOn ?? '', candidate.evidence.quote.normalize('NFC').replace(/\s+/g, ' '),
+            ])).digest('hex').slice(0, 32)
+            const { status, ...fields } = event
+            const saved = await store.write({
+              ...fields,
+              name: target?.name ?? 'event-' + id,
+              title: event.title ?? event.description,
+              ...(target?.evidence ? { expectedEventEvidence: target.evidence } : { status, onlyIfAbsent: true }),
+            }, event.scope, cwd)
+            if (saved !== null) written += 1
+            continue
+          }
+          const sameKind = existingAll.filter(record => !record.event && record.procedure === candidate.procedure)
           const decision = decideConsolidationAction(candidate, sameKind)
           if (decision.action === 'create') {
-            if (existingAll.some(record => record.name === candidate.name && record.scope === candidate.scope && record.procedure !== candidate.procedure)) continue
+            if (existingAll.some(record => record.name === candidate.name && record.scope === candidate.scope && (record.event || record.procedure !== candidate.procedure))) continue
             const effectiveImportance = candidate.importance ?? DEFAULT_IMPORTANCE[candidate.type]
             if (effectiveImportance < options.minImportance) continue
             if (isChitchat(candidate.body)) continue

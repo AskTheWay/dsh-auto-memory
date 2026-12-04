@@ -4,18 +4,21 @@ import { isExpired } from './store.ts'
 import type { MemoryRecord, MemoryScope, MemoryStatus } from './types.ts'
 import { availableForRecall } from './procedure.ts'
 
-type RecallRecord = Pick<MemoryRecord, 'status' | 'disabled' | 'validUntil' | 'supersededBy'>
+type RecallRecord = Pick<MemoryRecord, 'status' | 'disabled' | 'validUntil' | 'supersededBy' | 'event' | 'occurredOn'>
 
 export interface RecallState {
   status?: MemoryStatus
   disabled?: boolean
   expired?: boolean
   supersededBy?: string
+  event?: boolean
+  occurredOn?: string
 }
 
 /** 保留历史条目的可查性，给摘要、正文和链接提供同一套状态。 */
 export function recallState(record: RecallRecord, now: number): RecallState {
   return {
+    ...(record.event ? { event: true as const, ...(record.occurredOn ? { occurredOn: record.occurredOn } : {}) } : {}),
     ...(record.status === undefined ? {} : { status: record.status }),
     ...(record.disabled === true ? { disabled: true } : {}),
     ...(isExpired(record, now) ? { expired: true } : {}),
@@ -25,6 +28,7 @@ export function recallState(record: RecallRecord, now: number): RecallState {
 
 export function recallNotes(state: RecallState): string {
   const notes: string[] = []
+  if (state.event) notes.push(state.occurredOn ? 'EVENT ' + state.occurredOn : 'EVENT (exact date unknown)')
   if (state.status === 'candidate') notes.push('CANDIDATE (unverified)')
   if (state.status === 'verified') notes.push('VERIFIED')
   if (state.status === 'disputed') notes.push('DISPUTED (confirm before relying on it)')

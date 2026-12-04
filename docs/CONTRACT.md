@@ -42,6 +42,7 @@
 - **尽力**:90 天未验证 candidate 温和降权引导验证(aging)。
 - **保证**:Web 的「版本历史」和 `memory_read(includeHistory: true)` 从已保存的双向链接派生同作用域版本链。每次最多显示 12 条，报告缺失、撤销后残留的单向链接、冲突与循环。版本链展示保留各条的信任状态、有效期及可用来源。只有无异常的链才会标出末项。
 - **保证** `memory_search(currentOnly: true)` 在排名前排除被取代、争议、停用和过期的记录，仍标注可检索候选的待验证状态。默认搜索仍可查历史和停用条目。指定日期的查询可用 `memory_read(at: "...")` 读取已确认有效期的版本。
+Tracked occurrences can be saved as separate event memories when the user explicitly tracks a topic. Each occurrence keeps a direct user quote. The optional occurrence date is independent of validity dates. Use `memory_search(query: "social media break", eventOnly: true, occurredFrom: "2026-01-01", occurredThrough: "2026-03-31")` to find dated events in an inclusive range. Omit the bounds to include events whose exact date is unknown. Search still has a result cap. Read the matching records before treating a result as a total or citing its source.
 - **保证**:Web 和 `memory_read(at: "...")` 按用户确认的时间查询同作用域历史。时间区间从本条生效时刻开始，到后继生效或本条到期的较早时刻结束。缺少日期、断链、争议或日期冲突时报告原因。编辑内容、改变有效期或恢复旧版本时需要重确认日期。历史查询只返回匹配版本及其来源，不将关联记忆的当前摘要混入历史正文。
 - **保证** 带 `procedure: true` 的反馈记忆需要前置条件、步骤、验证、来源四节。自动固化的流程草稿还需与会话全文匹配的验证摘录。人工复核确认的是已保存的那一版，正文或摘要编辑会重新进入复核。只有可用的已验证流程进入新注入、Agent 搜索或读取，`memory_search(procedureOnly: true)` 可限定为此类流程。
 

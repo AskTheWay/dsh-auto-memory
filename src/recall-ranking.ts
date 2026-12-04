@@ -69,6 +69,7 @@ const fields = [
   { field: 'description', weight: 2, normalization: 0.5 },
   { field: 'keywords', weight: 3, normalization: 0.25 },
   { field: 'body', weight: 1, normalization: 0.75 },
+  { field: 'eventQuote', weight: 1, normalization: 0.75 },
 ] as const
 
 /** BM25F-style saturation over weighted fields. Derive statistics from the supplied in-scope records. */
@@ -101,7 +102,8 @@ export function rankRecall<T extends MemoryRecord>(records: readonly T[], query:
     const matched = new Set<string>()
     const stats = fields.map(({ field }, i) => {
       // Separate individual aliases so a phrase cannot be formed across neighboring keyword entries.
-      const value = field === 'keywords' ? (record.keywords ?? []).join('\0') : record[field] ?? ''
+      const value = field === 'eventQuote' ? (record.event ? record.evidence?.quote ?? '' : '')
+        : field === 'keywords' ? (record.keywords ?? []).join('\0') : record[field] ?? ''
       // Characters are a cheap field-length proxy. Only tokenize fields that can contain a query term.
       const length = value.length
       fieldLengths[i]! += length

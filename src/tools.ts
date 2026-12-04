@@ -27,9 +27,12 @@ import { readSourceContext, SOURCE_CONTEXT_STATES } from './source-context.ts'
 import { buildMemoryHistory, HISTORY_ISSUES, parseMemoryInstant, resolveMemoryAt, type MemoryAtFailure } from './memory-history.ts'
 import { projectKey } from './store.ts'
 import { expandLinks } from './links.ts'
+import { isEventDate } from './event-date.ts'
 import type { MemoryScope, SessionMemoryMode } from './types.ts'
 
 const recallFields = {
+  event: { type: 'boolean', description: 'This memory is one distinct tracked occurrence' },
+  occurredOn: { type: 'string', description: 'Known occurrence date in YYYY-MM-DD form' },
   status: { type: 'string', enum: ['candidate', 'verified', 'disputed', 'superseded'] },
   disabled: { type: 'boolean', description: 'Present when this memory is excluded from automatic injection by the user' },
   expired: { type: 'boolean', description: 'Present when this memory passed its shelf life (validUntil)' },
@@ -508,10 +511,13 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
 
   register(defineTool({
     name: 'memory_search',
-    description: 'Search persistent memories by words, aliases, or technical identifiers (CJK-aware). Search the current project and user memory for local facts. Use cross_project when the user names another project or when useful examples are missing locally. Cross-project findings are experience from their source workspace. Verify current-workspace facts locally. Use memory_read with the result’s name, scope and project ID, and with at or includeHistory for historical questions.',
+    description: 'Search persistent memories by words, aliases, or technical identifiers (CJK-aware). Search the current project and user memory for local facts. Use cross_project when the user names another project or when useful examples are missing locally. Cross-project findings are experience from their source workspace. Verify current-workspace facts locally. Use memory_read with the result’s name, scope and project ID, and with at or includeHistory for historical versions. For totals over tracked occurrences, search the topic with eventOnly and optional date bounds. Read each matching event before aggregating; search results are capped, so use narrower date ranges if the cap is reached.',
     parameters: {
       query: { type: 'string', required: true, description: 'Terms, a short phrase, path, version, or error code to search for' },
       currentOnly: { type: 'boolean', description: 'Exclude superseded, disputed, disabled and expired records. Defaults to true for cross-project searches. Set false for deliberate historical or inactive lookups.' },
+      eventOnly: { type: 'boolean', description: 'Search tracked occurrences only. Inactive entries are excluded by default.' },
+      occurredFrom: { type: 'string', description: 'Earliest occurrence date, inclusive (YYYY-MM-DD). Excludes undated records.' },
+      occurredThrough: { type: 'string', description: 'Latest occurrence date, inclusive (YYYY-MM-DD). Excludes undated records.' },
       procedureOnly: { type: 'boolean', description: 'Return only human-reviewed reusable procedures. Use for recurring troubleshooting or migration tasks.' },
       scope: { type: 'string', enum: ['project', 'user', 'cross_project', 'worktree'], description: 'Default searches current project and user. cross_project returns up to five examples from other projects. worktree searches the linked worktree.' },
       project: { type: 'string', description: 'Optional with scope cross_project. Limit the search to an exact workspace path, unique project name or known source project ID.' },
@@ -558,6 +564,14 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       const cwd = session?.header.cwd
       const query = String(args.query ?? '').trim()
       if (query.length === 0) throw new Error('query must be a non-empty string')
+      const from = args.occurredFrom
+      const through = args.occurredThrough
+      if ((from !== undefined && !isEventDate(from)) || (through !== undefined && !isEventDate(through))
+        || (from !== undefined && through !== undefined && from > through)) {
+        throw new Error('Use an ascending inclusive date range in YYYY-MM-DD form.')
+      }
+      const dated = from !== undefined || through !== undefined
+      const events = args.eventOnly === true || dated
       const crossProject = args.scope === 'cross_project'
       if (args.project !== undefined && !crossProject) throw new Error('The project parameter requires scope cross_project.')
       if (crossProject) {
@@ -571,11 +585,13 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
         : (await Promise.all(policy.scopes(parseExplicitScope(args.scope)).map(scope =>
           store.list(scope, scope === 'project' ? requireCwd(cwd) : undefined, exec.signal)))).flat()
       const now = Date.now()
-      const currentOnly = args.currentOnly ?? crossProject
-      const candidates = currentOnly || args.procedureOnly === true
-        ? all.filter(record => (!currentOnly || isCurrentMemory(record, now))
-          && (args.procedureOnly !== true || record.procedure === true))
-        : all
+      const currentOnly = args.currentOnly ?? (crossProject || events)
+      const candidates = all.filter(record => (!currentOnly || isCurrentMemory(record, now))
+        && (args.procedureOnly !== true || record.procedure === true)
+        && (!events || record.event === true)
+        && (!dated || (record.occurredOn !== undefined
+          && (from === undefined || record.occurredOn >= from)
+          && (through === undefined || record.occurredOn <= through))))
       const ranked = searchRecall(candidates, query, now, { preferVerified: crossProject })
       const matches = crossProject ? ranked.slice(0, 5) : ranked
       const referenceProject = grant === undefined ? undefined : await store.referenceLabel(grant.source)

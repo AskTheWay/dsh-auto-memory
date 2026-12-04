@@ -61,6 +61,10 @@ export interface MemoryRecord {
   body: string
   /** Structured feedback procedure. It becomes reusable after human review. */
   procedure?: true
+  /** A distinct occurrence in a user-tracked series. */
+  event?: true
+  /** Known calendar date of the event, in YYYY-MM-DD form. */
+  occurredOn?: string
   /** 来源作用域(决定存储目录)。 */
   scope: MemoryScope
   /** 置顶保护(P2-3):软淘汰永不隐藏;索引渲染排在最前,预算截断天然优先保留。 */

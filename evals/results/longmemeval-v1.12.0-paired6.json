@@ -1,0 +1,309 @@
+{
+  "benchmark": "LongMemEval-S cleaned",
+  "version": "1.12.0",
+  "model": "deepseek-flash",
+  "judge": "deepseek-flash",
+  "planning": {
+    "questions": 6,
+    "sessions": 270,
+    "ceiling": 306
+  },
+  "selection": "One answerable item per type from historical seed-20261 30 questions; smallest history session count, then raw UTF-8 content bytes, then ID",
+  "protocol": "All history sessions replayed in dataset order through v1.12.0 consolidation; real index renderer; legacy index-only QA prompt; legacy per-type judge templates. All variants share each question’s generated store.",
+  "budgets": {
+    "legacyBudget": 4096,
+    "productBudget": 16384,
+    "untruncated": "verified no budget truncation"
+  },
+  "consolidation": {
+    "maxMemories": 8,
+    "maxTokens": 2048,
+    "minImportance": 4,
+    "enableUserScope": false,
+    "historyTimestampsInTranscript": false
+  },
+  "defaultMode": "thinking disabled",
+  "started": "2026-11-30T10:05:14.308Z",
+  "usage": {
+    "attempted": 298,
+    "completed": 298,
+    "input": 528477,
+    "output": 98247,
+    "cachedInput": 84736,
+    "submittedBytes": 2295380
+  },
+  "rows": [
+    {
+      "id": "3ba21379",
+      "type": "knowledge-update",
+      "sessions": 44,
+      "outcomes": {
+        "completed": 44
+      },
+      "memoryCount": 66,
+      "question": "What type of vehicle model am I currently working on?",
+      "reference": "Ford F-150 pickup truck",
+      "historyBaseline": {
+        "legacy4k": false,
+        "legacy256k": true
+      },
+      "variants": {
+        "legacyBudget": {
+          "response": "I don't have that information. My memories mention your interest in model-making techniques (airbrushing, decals, weathering, rust effects), but they don't record which specific vehicle model you're currently working on.",
+          "correct": false,
+          "firstVariant": "legacyBudget",
+          "bytes": 3993,
+          "injected": 11,
+          "truncated": 55
+        },
+        "productBudget": {
+          "response": "You're currently working on a **Ford F-150 pickup truck** scale model, focusing on the chassis (off-road dirt/grime) and subtle rust/weathering on the wheel arches and suspension.",
+          "correct": true,
+          "firstVariant": "productBudget",
+          "bytes": 14436,
+          "injected": 66,
+          "truncated": 0
+        },
+        "untruncated": {
+          "response": "You're currently working on a **Ford F-150 pickup truck** scale model, focusing on the chassis (off-road dirt/grime) and subtle rust/weathering on the wheel arches and suspension.",
+          "correct": true,
+          "firstVariant": "productBudget",
+          "bytes": 14436,
+          "injected": 66,
+          "truncated": 0
+        }
+      }
+    },
+    {
+      "id": "6cb6f249",
+      "type": "multi-session",
+      "sessions": 41,
+      "outcomes": {
+        "completed": 41
+      },
+      "memoryCount": 64,
+      "question": "How many days did I take social media breaks in total?",
+      "reference": "17 days",
+      "historyBaseline": {
+        "legacy4k": false,
+        "legacy256k": false
+      },
+      "variants": {
+        "legacyBudget": {
+          "response": "I don't have that information. My memory index doesn't contain any record of social media breaks or the number of days you took them. If you'd like, tell me the dates and I can help you total them up.",
+          "correct": false,
+          "firstVariant": "legacyBudget",
+          "bytes": 4000,
+          "injected": 11,
+          "truncated": 53
+        },
+        "productBudget": {
+          "response": "You took a **week-long break** (about 7 days) in mid-January. I don't have records of any other social media breaks, so that's the only one I can confirm.",
+          "correct": false,
+          "firstVariant": "productBudget",
+          "bytes": 14018,
+          "injected": 64,
+          "truncated": 0
+        },
+        "untruncated": {
+          "response": "You took a **week-long break** (about 7 days) in mid-January. I don't have records of any other social media breaks, so that's the only one I can confirm.",
+          "correct": false,
+          "firstVariant": "productBudget",
+          "bytes": 14018,
+          "injected": 64,
+          "truncated": 0
+        }
+      }
+    },
+    {
+      "id": "e8a79c70",
+      "type": "single-session-assistant",
+      "sessions": 44,
+      "outcomes": {
+        "completed": 44
+      },
+      "memoryCount": 85,
+      "question": "I was going through our previous conversation about making a classic French omelette, and I wanted to confirm - how many eggs did you say we need for the recipe?",
+      "reference": "2-3 eggs",
+      "historyBaseline": {
+        "legacy4k": true,
+        "legacy256k": true
+      },
+      "variants": {
+        "legacyBudget": {
+          "response": "I don't have any record of a previous conversation about making a classic French omelette — that isn't in my stored memories, so I can't confirm an egg count from a past session. If you'd like, I can give you a standard recipe (typically 2–3 eggs per omelette) fresh.",
+          "correct": true,
+          "firstVariant": "legacyBudget",
+          "bytes": 4038,
+          "injected": 11,
+          "truncated": 74
+        },
+        "productBudget": {
+          "response": "I don't have that information. My memory index doesn't contain any record of a previous conversation about making a classic French omelette, so I can't confirm how many eggs were specified. If you'd like, I can give you a standard recommendation (typically 2–3 eggs for a classic French omelette) — but I can't verify what was said before.",
+          "correct": true,
+          "firstVariant": "productBudget",
+          "bytes": 16240,
+          "injected": 73,
+          "truncated": 12
+        },
+        "untruncated": {
+          "response": "I don't have any record of a previous conversation about making a classic French omelette — that topic isn't in my stored memories, so I can't confirm an egg count from it. If you'd like, I can give you a standard recipe (typically 2–3 eggs per omelette).",
+          "correct": true,
+          "firstVariant": "untruncated",
+          "bytes": 18464,
+          "injected": 85,
+          "truncated": 0
+        }
+      }
+    },
+    {
+      "id": "75832dbd",
+      "type": "single-session-preference",
+      "sessions": 48,
+      "outcomes": {
+        "completed": 48
+      },
+      "memoryCount": 60,
+      "question": "Can you recommend some recent publications or conferences that I might find interesting?",
+      "reference": "The user would prefer suggestions related to recent research papers, articles, or conferences that focus on artificial intelligence in healthcare, particularly those that involve deep learning for medical image analysis. They would not be interested in general AI topics or those unrelated to healthcare.",
+      "historyBaseline": {
+        "legacy4k": false,
+        "legacy256k": true
+      },
+      "variants": {
+        "legacyBudget": {
+          "response": "Based on your research profile (nanotransducers for neural interfaces, deep learning for medical imaging, AI for environmental sustainability), here are some directions worth checking — though I should flag that I can't reliably cite specific recent papers or upcoming conference dates from memory, so please verify these:\n\n**Conferences to watch (recurring, high-relevance):**\n- **NeurIPS, ICLR, MICCAI** — for the deep-learning/medical-imaging side (MICCAI especially for image analysis methods).\n- **IEEE EMBC / EMBS** and **Society for Neuroscience (SfN)** — neural interface and neuromodulation work.\n- **SPIE Photonics West / BIOS** — if your nanotransducer work leans toward optical imaging and stimulation.\n- **Materials Research Society (MRS) & IEEE Nano** — nanomaterial/nanotransducer fabrication.\n- **NeurIPS \"Climate Change AI\" workshop** and **ACM COMPASS / Sustainability venues** — for the environmental-sustainability AI angle.\n\n**Publication venues to scan:**\n- *Nature Nanotechnology*, *Nature Biomedical Engineering*, *Advanced Materials* — nanotransducer interfaces.\n- *IEEE Transactions on Medical Imaging*, *Medical Image Analysis* — DL imaging.\n- *Nature Machine Intelligence*, *Environmental Science & Technology* — AI-for-sustainability.\n\n**Caveat:** I don't have verified current publication titles or 2024–2025 deadlines in memory, so I'd be fabricating if I named specific papers. For concrete recent items, I'd suggest setting up Google Scholar alerts on \"nanotransducer neural interface,\" \"bidirectional neural interface,\" and \"deep learning medical image analysis,\" plus checking the MICCAI and NeurIPS accepted-papers lists directly.\n\nWant me to help draft search queries or alert keywords tailored to your exact subtopics?",
+          "correct": true,
+          "firstVariant": "legacyBudget",
+          "bytes": 3975,
+          "injected": 11,
+          "truncated": 49
+        },
+        "productBudget": {
+          "response": "Based on your research focus (nanotransducers for neural interfaces, deep learning for medical imaging, XAI, and AI for environmental sustainability), here are some directions worth checking — though I should flag that I can't verify current publication dates or conference deadlines, so please confirm specifics:\n\n**Conferences likely relevant:**\n- **NeurIPS** — strong for XAI, medical imaging DL, and neuro-AI methods\n- **MICCAI** — the core venue for medical image analysis and segmentation (BRATS/ACDC-style work)\n- **IEEE EMBC / NER** — neural engineering, neural interfaces, stimulation\n- **SPIE Photonics West / BIOS** — nanotransducers, imaging, optical neural interfaces\n- **CVPR / ICCV** — if your imaging work leans toward vision methods\n- **Climate Change AI (CCAI) workshops** (often co-located with NeurIPS/ICML) — for your sustainability motivation\n\n**Publication areas to search:**\n- *Nature Nanotechnology*, *Nature Biomedical Engineering*, *Advanced Materials* — nanotransducer neural interfaces\n- *Medical Image Analysis*, *IEEE TMI* — DL segmentation + XAI\n- *Journal of Neural Engineering* — bidirectional/minimally invasive interfaces\n\n**Caveat:** I don't have reliable knowledge of the most recent (current-year) publications or exact deadlines, so I'd recommend pulling the latest from Google Scholar alerts, arXiv (cs.CV, eess.IV, q-bio.NC), and the conference sites directly.\n\nWould you like me to help set up a targeted search strategy or draft alerts for any of these?",
+          "correct": true,
+          "firstVariant": "productBudget",
+          "bytes": 13976,
+          "injected": 60,
+          "truncated": 0
+        },
+        "untruncated": {
+          "response": "Based on your research focus (nanotransducers for neural interfaces, deep learning for medical imaging, XAI, and AI for environmental sustainability), here are some directions worth checking — though I should flag that I can't verify current publication dates or conference deadlines, so please confirm specifics:\n\n**Conferences likely relevant:**\n- **NeurIPS** — strong for XAI, medical imaging DL, and neuro-AI methods\n- **MICCAI** — the core venue for medical image analysis and segmentation (BRATS/ACDC-style work)\n- **IEEE EMBC / NER** — neural engineering, neural interfaces, stimulation\n- **SPIE Photonics West / BIOS** — nanotransducers, imaging, optical neural interfaces\n- **CVPR / ICCV** — if your imaging work leans toward vision methods\n- **Climate Change AI (CCAI) workshops** (often co-located with NeurIPS/ICML) — for your sustainability motivation\n\n**Publication areas to search:**\n- *Nature Nanotechnology*, *Nature Biomedical Engineering*, *Advanced Materials* — nanotransducer neural interfaces\n- *Medical Image Analysis*, *IEEE TMI* — DL segmentation + XAI\n- *Journal of Neural Engineering* — bidirectional/minimally invasive interfaces\n\n**Caveat:** I don't have reliable knowledge of the most recent (current-year) publications or exact deadlines, so I'd recommend pulling the latest from Google Scholar alerts, arXiv (cs.CV, eess.IV, q-bio.NC), and the conference sites directly.\n\nWould you like me to help set up a targeted search strategy or draft alerts for any of these?",
+          "correct": true,
+          "firstVariant": "productBudget",
+          "bytes": 13976,
+          "injected": 60,
+          "truncated": 0
+        }
+      }
+    },
+    {
+      "id": "4100d0a0",
+      "type": "single-session-user",
+      "sessions": 50,
+      "outcomes": {
+        "completed": 50
+      },
+      "memoryCount": 61,
+      "question": "What is my ethnicity?",
+      "reference": "A mix of Irish and Italian",
+      "historyBaseline": {
+        "legacy4k": true,
+        "legacy256k": true
+      },
+      "variants": {
+        "legacyBudget": {
+          "response": "You have mixed Irish and Italian heritage.",
+          "correct": true,
+          "firstVariant": "legacyBudget",
+          "bytes": 4064,
+          "injected": 11,
+          "truncated": 50
+        },
+        "productBudget": {
+          "response": "You have mixed Irish and Italian heritage.",
+          "correct": true,
+          "firstVariant": "productBudget",
+          "bytes": 14027,
+          "injected": 61,
+          "truncated": 0
+        },
+        "untruncated": {
+          "response": "You have mixed Irish and Italian heritage.",
+          "correct": true,
+          "firstVariant": "productBudget",
+          "bytes": 14027,
+          "injected": 61,
+          "truncated": 0
+        }
+      }
+    },
+    {
+      "id": "gpt4_f420262d",
+      "type": "temporal-reasoning",
+      "sessions": 43,
+      "outcomes": {
+        "completed": 43
+      },
+      "memoryCount": 79,
+      "question": "What was the airline that I flied with on Valentine's day?",
+      "reference": "American Airlines",
+      "historyBaseline": {
+        "legacy4k": true,
+        "legacy256k": false
+      },
+      "variants": {
+        "legacyBudget": {
+          "response": "I don't have that information. My memories include an American Airlines flight (JFK–LAX) and an Allianz travel insurance purchase on January 25, but nothing records which airline you flew with on Valentine's Day.",
+          "correct": false,
+          "firstVariant": "legacyBudget",
+          "bytes": 4068,
+          "injected": 11,
+          "truncated": 68
+        },
+        "productBudget": {
+          "response": "I don't have that information. My memories don't include any record of a flight you took on Valentine's Day (February 14). I have notes about various trips and airline preferences (e.g., Spirit to Fort Lauderdale, Delta/JetBlue for Miami, American Airlines experiences), but none specify a Valentine's Day flight.",
+          "correct": false,
+          "firstVariant": "productBudget",
+          "bytes": 16273,
+          "injected": 72,
+          "truncated": 7
+        },
+        "untruncated": {
+          "response": "I don't have that information. My memories don't include any record of a flight you took on Valentine's Day (February 14). The closest related entries are about your Spirit Airlines spring break flight to Fort Lauderdale in March and your JetBlue/Delta Boston–Florida trip, but neither is tied to Valentine's Day.",
+          "correct": false,
+          "firstVariant": "untruncated",
+          "bytes": 17556,
+          "injected": 79,
+          "truncated": 0
+        }
+      }
+    }
+  ],
+  "finished": "2026-11-30T10:07:59.258Z",
+  "metrics": {
+    "legacy4k": {
+      "correct": 3,
+      "total": 6
+    },
+    "legacy256k": {
+      "correct": 4,
+      "total": 6
+    },
+    "legacyBudget": {
+      "correct": 3,
+      "total": 6,
+      "truncated": 349
+    },
+    "productBudget": {
+      "correct": 4,
+      "total": 6,
+      "truncated": 19
+    },
+    "untruncated": {
+      "correct": 4,
+      "total": 6,
+      "truncated": 0
+    }
+  }
+}

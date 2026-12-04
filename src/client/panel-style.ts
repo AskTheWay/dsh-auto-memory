@@ -191,6 +191,12 @@ export const PANEL_CSS = `
 .dam-search input::placeholder { color: var(--dam-muted); }
 .dam-search input::-webkit-search-cancel-button { appearance: none; }
 .dam-search .dam-icon-btn { min-height: 28px; width: 28px; }
+.dam-event-timeline { margin: 0 0 12px; }
+.dam-event-timeline h3 { margin: 0 0 7px; font-size: 13px; color: var(--dam-ink); }
+.dam-event-months { display: flex; flex-wrap: wrap; gap: 6px; }
+.dam-event-month { position: relative; overflow: hidden; padding-bottom: 6px; font-variant-numeric: tabular-nums; }
+.dam-event-month[aria-pressed="true"] { color: var(--dam-ink); border-color: var(--dam-plum); background: var(--dam-selected); }
+.dam-event-month-bar { position: absolute; inset: auto auto 0 0; height: 3px; background: var(--dam-plum); pointer-events: none; }
 .dam-filters { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; }
 .dam-select {
   min-height: 36px;
