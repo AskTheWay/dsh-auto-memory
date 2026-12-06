@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/npm/l/dsh-auto-memory)](LICENSE)
 [![Node](https://img.shields.io/node/v/dsh-auto-memory)](package.json)
 
-[English](README.md) | [中文](README.zh.md)
+[English](README.md) | [中文](README.zh.md) | [Русский](README.ru.md)
 
 > ### Your dsh agent forgets everything you tell it. Every. Single. Session.
 > **Fix it with one command.** Claude Code-style persistent memory for

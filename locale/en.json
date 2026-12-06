@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Auto memory",
+    "description": "Persistent memory for DeepSeek Harness: plain Markdown, trust states, verbatim evidence and recall. Open the Memory panel in the sidebar to browse, edit and audit memories; import from Claude Code and export to AGENTS.md.",
+    "detail": "README.md"
+  }
+}
