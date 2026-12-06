@@ -23,7 +23,7 @@ import type { AuditStats, HealthReport, LegacyProject, PanelGroup, ReferenceSess
 import type { LibrarySearchHit } from '../recall.ts'
 import type { SessionMemoryMode } from '../types.ts'
 import { MemoryPanelIcon } from './MemoryPanelIcon.tsx'
-import { en, zh, type PluginMemoryLocaleKey } from './locales.ts'
+import { en, ru, zh, type PluginMemoryLocaleKey } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -250,6 +250,8 @@ function injectPanelCss(): () => void {
 /** 注册侧栏入口与记忆管理面板。 */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-auto-memory: dictionaries')
+  // 俄语词典单语注册(typed 形式只接受内置 zh/en;ru 由宿主语言包注册)
+  ctx.effect(() => ctx.locale.register(NS, 'ru', ru), 'dsh-auto-memory: dictionaries ru')
   ctx.effect(injectPanelCss, 'dsh-auto-memory: styles')
   const t = ctx.locale.bind(NS)
   ctx.slots.inject('main', () => ctx.slots.register({

@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/npm/l/dsh-auto-memory)](LICENSE)
 [![Node](https://img.shields.io/node/v/dsh-auto-memory)](package.json)
 
-[English](README.md) | [中文](README.zh.md)
+[English](README.md) | [中文](README.zh.md) | [Русский](README.ru.md)
 
 > ### 你的 dsh 智能体把你说过的每件事都忘掉。每一次。每一个会话。
 > **一条命令修复。** 把 Claude Code 式持久记忆带给
