@@ -74,8 +74,8 @@ export async function loadSettings(rootDir: string): Promise<SettingsOverrides> 
 /** 持久化覆盖(锁内原子写;整文件重写,空对象也落盘=回到 profile 默认)。 */
 export async function saveSettings(rootDir: string, overrides: SettingsOverrides): Promise<void> {
   const file = join(rootDir, SETTINGS_FILENAME)
+  await fsp.mkdir(rootDir, { recursive: true })
   await withLockRecovery(file, async () => {
-    await fsp.mkdir(rootDir, { recursive: true })
     await writeFileAtomic(file, `${JSON.stringify(overrides, null, 2)}\n`, { mode: 0o600 })
   })
 }
@@ -90,6 +90,7 @@ export async function saveSettings(rootDir: string, overrides: SettingsOverrides
  */
 export async function applySettings(rootDir: string, patch: Record<string, unknown>): Promise<SettingsOverrides> {
   const file = join(rootDir, SETTINGS_FILENAME)
+  await fsp.mkdir(rootDir, { recursive: true })
   return withLockRecovery(file, async () => {
     const next = await readOverrides(file)
     for (const key of Object.keys(SETTABLE_FIELDS) as SettableField[]) {
@@ -97,7 +98,6 @@ export async function applySettings(rootDir: string, patch: Record<string, unkno
       const value = validateField(key, patch[key])
       if (value !== undefined) next[key] = value as number | boolean
     }
-    await fsp.mkdir(rootDir, { recursive: true })
     await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
     return next
   })
