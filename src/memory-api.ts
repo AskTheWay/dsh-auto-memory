@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { MemoryStore, INDEX_FILENAME, isStale, isExpired, isAging, memoryScore, parseMemory, projectKey, isProjectKey, readProjectCwd } from './store.ts'
 import { normalizeName } from './store.ts'
 import { descriptionSimilarity } from './matching.ts'
+import { proseLinkNames } from './links.ts'
 import { LIBRARY_QUERY_LIMIT, searchLibrary } from './recall.ts'
 import { isMemoryTimestamp } from './memory-history.ts'
 import { scanClaudeMemory, annotateClaudeImport, runClaudeImport, revokeClaudeImports } from './import-claude.ts'
@@ -237,8 +238,7 @@ export function buildHealthReport(entries: Array<{ record: MemoryRecord, scope: 
     }
     // 死链(1.7.0):body 的 [[kebab-name]] 指向不存在(自链不算;每条最多报 3 个防刷屏)
     if (record.status !== 'superseded') {
-      const linked = [...record.body.matchAll(/\[\[([a-z0-9]+(?:-[a-z0-9]+)*)\]\]/g)]
-        .map(m => m[1]!).filter(name => name !== record.name)
+      const linked = proseLinkNames(record.body).filter(name => name !== record.name)
       for (const target of [...new Set(linked)].slice(0, 3)) {
         if (!allNames.has(target)) report.deadLinks.push({ from: record.name, scope, slug, target })
       }
