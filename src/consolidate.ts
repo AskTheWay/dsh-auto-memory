@@ -412,8 +412,8 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   // autoSummarize=false 时无固化,但仍保留 USER 捕获(#18 相关性截断的词集源,
   // 与固化开关解耦——注入侧的相关性不应依赖后台总结是否开启)
   const active = new Set<Promise<void>>()
-  // teardown 时中止在途 LLM 调用(否则排空只能干等截断输出;审查 minor 修复)
   const abort = new AbortController()
+  let closing = false
 
   ctx.on('session/event', (session, event) => {
     if (sessionMode?.(session) === 'off') return
@@ -445,6 +445,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   })
 
   ctx.on('agent/disposed', ({ agent }) => {
+    if (closing) return
     const cap = captures.get(agent.session.id)
     if (cap === undefined) return
     const mode = sessionMode?.(agent.session) ?? 'default'
@@ -697,11 +698,19 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     captures.delete(session.id)
   })
 
-  // teardown:先中止在途 LLM 调用,再排空(emit 监听不被 await,优雅退出靠这里兜底)
+  // 桌面关闭时 agent/disposed 可能刚触发。给已开始的固化短暂的落盘窗口，
+  // 仍然取消慢模型；不改变触发时机，也不在关闭时加发请求。
   ctx.effect(function* () {
     yield async () => {
-      abort.abort()
-      await Promise.allSettled([...active])
+      closing = true
+      if (active.size === 0) { abort.abort(); return }
+      const deadline = setTimeout(() => abort.abort(), 2_000)
+      try {
+        await Promise.allSettled([...active])
+      } finally {
+        clearTimeout(deadline)
+        abort.abort()
+      }
     }
   }, 'dsh-auto-memory consolidation')
 
