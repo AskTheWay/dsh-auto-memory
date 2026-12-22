@@ -97,7 +97,7 @@ export interface MemoryFace {
   configSet: (payload: Record<string, number | boolean | null>) => Promise<Response>
 }
 
-const BASE = '/api/auto-memory'
+const BASE = 'api/auto-memory'
 
 function memoryFace(ctx: ClientContext): MemoryFace {
   return {
