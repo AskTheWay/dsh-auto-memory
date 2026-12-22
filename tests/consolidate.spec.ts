@@ -77,10 +77,13 @@ describe('sanitizeCandidate', () => {
   it('enableUserScope=false 时 user 请求降级为 project', () => {
     expect(sanitizeCandidate({ name: 'a', description: 'd', type: 'user', body: 'b', scope: 'user' }, false)?.scope).toBe('project')
   })
-  it('超长字段截断', () => {
-    const out = sanitizeCandidate({ name: 'a', description: 'x'.repeat(300), type: 'user', body: 'y'.repeat(3000) }, true)
+  it('摘要仍限长，正文刚好到上限时完整保留，超限则不保存', () => {
+    const body = '记'.repeat(1998) + '🙂'
+    const input = { name: 'a', description: 'x'.repeat(300), type: 'user', body }
+    const out = sanitizeCandidate(input, true)
     expect(out?.description.length).toBe(160)
-    expect(out?.body.length).toBe(2000)
+    expect(out?.body).toBe(body)
+    expect(sanitizeCandidate({ ...input, body: body + '尾' }, true)).toBeNull()
   })
   it('importance:1-10 整数 clamp;非法值丢弃字段回退类型缺省', () => {
     expect(sanitizeCandidate({ name: 'a', description: 'd', body: 'b', importance: 9 }, true)?.importance).toBe(9)
