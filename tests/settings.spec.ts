@@ -38,9 +38,10 @@ describe('settings 纯函数层', () => {
     expect(raw).toEqual(second)
     expect(await loadSettings(base)).toEqual(second)
   })
-  it('saveSettings 空对象也落盘(= 回到 profile 默认的显式记录)', async () => {
-    await saveSettings(base, {})
-    expect(JSON.parse(await fsp.readFile(join(base, 'settings.json'), 'utf8'))).toEqual({})
+  it('saveSettings 首次写入会创建记忆根，空对象也落盘', async () => {
+    const root = join(base, 'fresh', 'memory')
+    await saveSettings(root, {})
+    expect(JSON.parse(await fsp.readFile(join(root, 'settings.json'), 'utf8'))).toEqual({})
   })
   it('applySettings:null = 显式重置(删覆盖回 profile;磁盘同步消失)', async () => {
     await applySettings(base, { maxBytes: 8192, minImportance: 2 })
@@ -64,7 +65,8 @@ describe('config 路由(memory-api 挂载)', () => {
     }
     const live: { maxBytes: number, minImportance: number, staleAfterDays: number, autoSummarize: boolean, [key: string]: unknown } = { maxBytes: 4096, minImportance: 4, staleAfterDays: 0, autoSummarize: false }
     const profile = { ...live }
-    registerMemoryApi(fakeCtx as never, null as never, base, live, profile)
+    const root = join(base, 'fresh', 'memory')
+    registerMemoryApi(fakeCtx as never, null as never, root, live, profile)
     expect(routes.has('/api/auto-memory/config.get')).toBe(true)
 
     const get1 = await routes.get('/api/auto-memory/config.get')!(new Request('http://x/config.get'))
@@ -108,7 +110,7 @@ describe('config 路由(memory-api 挂载)', () => {
 
     // GET 即收敛点(审查 minor 修复):手改盘后 GET 以磁盘为真值源,
     // effective/sources 同源,live 被同步(含"盘上消失的覆盖回 profile")
-    await fsp.writeFile(join(base, 'settings.json'), JSON.stringify({ staleAfterDays: 42 }), 'utf8')
+    await fsp.writeFile(join(root, 'settings.json'), JSON.stringify({ staleAfterDays: 42 }), 'utf8')
     const get4 = await routes.get('/api/auto-memory/config.get')!(new Request('http://x/config.get'))
     const body4 = await get4.json()
     expect(body4.effective.staleAfterDays).toBe(42)
