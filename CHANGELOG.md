@@ -8,6 +8,15 @@ page (generated from this file at publish time).
 
 ## [Unreleased]
 
+## [1.13.1] - 2026-12-22
+
+### Fixed
+
+- Reject oversized memory bodies in tool writes, panel saves, and library merges without changing existing entries. Automatic consolidation skips oversized candidates and reports them in Activity (#32, #34).
+- Resolve Memory panel requests relative to the DSH Web mount, including reverse proxies that serve DSH under a subpath (#33, #35).
+- Create the memory directory before taking the settings lock so first-time saves work (#23, #27).
+- Ignore inline code and top-level fenced code when checking or expanding memory wikilinks (#22, #28).
+
 ## [1.13.0] - 2026-12-04
 
 ### Added
