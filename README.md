@@ -112,6 +112,8 @@ calls `memory_write` / `memory_read` / `memory_list` / `memory_search` /
 over piling up**, absolute dates only, `[[name]]` cross-links, `feedback`
 memories carry **Why:** / **How to apply:** lines.
 
+Saving or merging a memory body over 2,000 UTF-16 code units fails without changing the existing entries. Shorten the body or split it into separate memories. Automatic consolidation skips oversized bodies and reports the count in Activity. This limit is separate from the injection budget.
+
 ## The memory panel
 
 The whole memory system has one home in the dsh Web UI: user-scope and

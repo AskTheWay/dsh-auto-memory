@@ -87,6 +87,13 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
     setNotice(null)
     try {
       const response = await request()
+      if (response.status === 413) {
+        const detail = await response.json() as { code?: string; length?: number; limit?: number } | null
+        if (detail?.code === 'memory-body-too-long' && typeof detail.length === 'number' && typeof detail.limit === 'number') {
+          setNotice({ text: t('bodyTooLong', { length: String(detail.length), limit: String(detail.limit) }), error: true })
+          return false
+        }
+      }
       if (!response.ok) throw new Error(String(response.status))
       await load()
       return true

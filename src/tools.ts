@@ -28,6 +28,7 @@ import { buildMemoryHistory, HISTORY_ISSUES, parseMemoryInstant, resolveMemoryAt
 import { projectKey } from './store.ts'
 import { expandLinks } from './links.ts'
 import { isEventDate } from './event-date.ts'
+import { MAX_MEMORY_BODY_LENGTH, memoryBodyLengthError } from './body-limit.ts'
 import type { MemoryScope, SessionMemoryMode } from './types.ts'
 
 const recallFields = {
@@ -139,7 +140,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       },
       body: {
         type: 'string', required: true,
-        description: 'Markdown fact. Cross-link with [[other-name]]. Ordinary feedback uses **Why:** and **How to apply:** lines.',
+        description: `Markdown fact, at most ${String(MAX_MEMORY_BODY_LENGTH)} UTF-16 code units. Cross-link with [[other-name]]. Ordinary feedback uses **Why:** and **How to apply:** lines.`,
       },
       procedure: { type: 'boolean', description: 'Propose a reusable, previously validated procedure for human review. Use type feedback and four Markdown sections: ## Preconditions, ## Steps, ## Verification, ## Source. Record the successful check and where it was observed.' },
       title: {
@@ -190,11 +191,10 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       // 未显式指定 scope:先在可访问层内查重,命中层即更新层;未命中落到 project
       const explicit = parseExplicitScope(args.scope)
       if (explicit !== undefined) policy.scopes(explicit)
+      const bodyError = memoryBodyLengthError(args.body)
+      if (bodyError !== undefined) throw new Error(bodyError.error)
       const existing = await store.findIn(name, policy.scopes(), cwd)
       const scope = explicit ?? existing?.scope ?? 'project'
-      if (args.body.length > 2000 && (args.procedure === true || (existing?.scope === scope && existing.procedure === true))) {
-        throw new Error('A procedure must fit in 2,000 characters, including its source and verification sections.')
-      }
       // 密钥透明告警(1.6.0):脱敏一直在 store 单点发生(静默),这里给写入方
       // 一句明确回执——模型知道自己刚试图存密钥,下次学会不存。
       // title 也过 store 脱敏但不在 body/description 主战场——一并计数防漏报(审查修复)
@@ -224,7 +224,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
           : {}),
         description: args.description.trim().slice(0, 160),
         type: args.type,
-        body: args.body.slice(0, 2000),
+        body: args.body,
         ...(args.procedure === true ? { procedure: true } : {}),
       }, scope, cwd)
       const operation: 'created' | 'updated' = existing === null || existing.scope !== scope ? 'created' : 'updated'

@@ -9,9 +9,11 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Context } from '@deepseek-ai/cordis'
+import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as autoMemory from '../src/index.ts'
+import { MemoryStore } from '../src/store.ts'
 
 describe('dsh-auto-memory 插件挂载', () => {
   let root: string
@@ -58,6 +60,21 @@ describe('dsh-auto-memory 插件挂载', () => {
     expect(sections[0]?.text).toBe('')
     // 插值渲染安全
     expect(() => renderPrompt(assembly)).not.toThrow()
+  })
+
+  it('memory_write 拒绝超长覆盖并保留先前正文', async () => {
+    await ctx.plugin(SystemPrompt, {})
+    await ctx.plugin(ToolRuntime, {})
+    await ctx.plugin(autoMemory, autoMemory.Config({ memoryDir: root } as autoMemory.Config))
+    const tool = ctx.tools.get('memory_write')!
+    const cwd = join(root, 'workspace')
+    const id = 'length-limit' as SessionId
+    const session = Session.create(id, [], { id, cwd, version: SESSION_FORMAT_VERSION, createdAt: 1, isSeeded: false })
+    const exec = { agent: { session } } as Parameters<typeof tool.execute>[1]
+    const payload = { name: 'length-limit', type: 'project', description: 'Preserves the tail', body: 'x'.repeat(1996) + 'TAIL' }
+    await expect(tool.execute(payload, exec)).resolves.toMatchObject({ operation: 'created' })
+    await expect(tool.execute({ ...payload, body: payload.body + '🙂' }, exec)).rejects.toThrow(/2002.*2000/)
+    expect(await new MemoryStore(root).read(payload.name, 'project', cwd)).toMatchObject({ body: payload.body })
   })
 
   it('卸载(HMR 安全):dispose 后工具从注册表消失', async () => {

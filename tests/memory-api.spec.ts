@@ -14,6 +14,7 @@ import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/ds
 import { MemoryStore, legacyProjectKey, projectKey, serializeMemory } from '../src/store.ts'
 import { registerMemoryApi } from '../src/memory-api.ts'
 import { appendAudit } from '../src/audit.ts'
+import { libraryFingerprint, PROPOSALS_FILENAME, type ProposalsFile } from '../src/dream.ts'
 import { SessionMemoryModes } from '../src/session-memory.ts'
 
 const BASE = '/api/auto-memory'
@@ -105,6 +106,38 @@ it('会话模式仅可在第一次运行前保存', async () => {
   expect((await write('off')).status).toBe(409)
   live.delete(id)
   expect((await read()).status).toBe(404)
+})
+
+it.each(['x', '汉', '🙂'])('面板保存保留正文尾部，拒绝覆盖超长正文 (%s)', async unit => {
+  mount(home)
+  const content = unit.repeat(1996 / unit.length) + 'TAIL'
+  const payload = { name: 'length-boundary', type: 'project', scope: 'project', cwd: CWD, description: 'Length boundary', body: content }
+  expect((await post('memory.write', payload)).status).toBe(200)
+  const rejection = await post('memory.write', { ...payload, body: content + '!' })
+  expect(rejection.status).toBe(413)
+  expect(await rejection.json()).toMatchObject({ code: 'memory-body-too-long', length: 2001, limit: 2000 })
+  expect(await store.read(payload.name, 'project', CWD)).toMatchObject({ body: content })
+})
+
+it('合并正文超长时，不覆盖保留条目，也不将其他条目标为已替换', async () => {
+  mount(home)
+  const first = { name: 'first-fact', description: 'First fact', type: 'project' as const, body: '甲'.repeat(1000) }
+  const second = { name: 'second-fact', description: 'Second fact', type: 'project' as const, body: '乙'.repeat(1000) }
+  await store.write(first, 'project', CWD)
+  await store.write(second, 'project', CWD)
+  const file = { generatedAt: Date.now(), fingerprint: libraryFingerprint(await store.listAllScopes()),
+    proposals: [{ id: 'merge-facts', kind: 'merge', targets: [first.name, second.name], summary: 'Merged facts', reason: 'Related facts' }],
+  } satisfies ProposalsFile
+  const path = join(base, 'memory-root', PROPOSALS_FILENAME)
+  await fsp.writeFile(path, JSON.stringify(file))
+  const rejection = await post('dream.apply', { id: 'merge-facts', cwd: CWD })
+  expect(rejection.status).toBe(413)
+  expect(await rejection.json()).toMatchObject({ code: 'memory-body-too-long' })
+  expect(await store.read(first.name, 'project', CWD)).toMatchObject({ body: first.body })
+  const retained = await store.read(second.name, 'project', CWD)
+  expect(retained?.body).toBe(second.body)
+  expect(retained?.status).not.toBe('superseded')
+  expect(JSON.parse(await fsp.readFile(path, 'utf8'))).toEqual(file)
 })
 
 it('保存明确的生效时间并随面板返回，编辑内容、续期与恢复会使时间待重新确认', async () => {

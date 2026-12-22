@@ -24,6 +24,7 @@ import { MemoryStore, INDEX_FILENAME, isStale, isExpired, isAging, memoryScore, 
 import { normalizeName } from './store.ts'
 import { descriptionSimilarity } from './matching.ts'
 import { proseLinkNames } from './links.ts'
+import { memoryBodyLengthError } from './body-limit.ts'
 import { LIBRARY_QUERY_LIMIT, searchLibrary } from './recall.ts'
 import { isMemoryTimestamp } from './memory-history.ts'
 import { scanClaudeMemory, annotateClaudeImport, runClaudeImport, revokeClaudeImports } from './import-claude.ts'
@@ -590,6 +591,9 @@ export function registerMemoryApi(
         if (body.supersedes !== undefined && typeof body.supersedes !== 'string') {
           return json({ error: 'invalid predecessor' }, 400)
         }
+        const content = typeof body.body === 'string' ? body.body : ''
+        const bodyError = memoryBodyLengthError(content)
+        if (bodyError !== undefined) return json(bodyError, 413)
         await store.write({
           name,
           title: typeof body.title === 'string' && body.title.trim().length > 0 ? body.title.trim().slice(0, 80) : undefined,
@@ -605,7 +609,7 @@ export function registerMemoryApi(
           ...(body.validFromMs !== undefined ? { validFrom: body.validFromMs } : {}),
           description: body.description.trim().slice(0, 160),
           type: body.type,
-          body: typeof body.body === 'string' ? body.body.slice(0, 2000) : '',
+          body: content,
         }, body.scope, cwd)
         return json({ ok: true, name })
       } catch (error) {
@@ -747,6 +751,8 @@ export function registerMemoryApi(
           // 合并正文 = 各 body 以分隔拼接;reads 取和;其余保留 keeper 的字段;
           // 被合并者转 superseded+supersededBy(谱系可追溯,恢复可用)
           const mergedBody = targets.map(t => `## ${t.name}\n${t.body}`).join('\n\n')
+          const bodyError = memoryBodyLengthError(mergedBody)
+          if (bodyError !== undefined) return json(bodyError, 413)
           const mergedReads = targets.reduce((s, t) => s + (t.reads ?? 0), 0)
           const legacyReads = targets.reduce((s, t) => s + (t.legacyReads ?? 0), 0)
           await store.write({
@@ -754,7 +760,7 @@ export function registerMemoryApi(
             title: keeper.title,
             description: proposal.summary.slice(0, 160),
             type: keeper.type,
-            body: mergedBody.slice(0, 2000),
+            body: mergedBody,
             pinned: keeper.pinned,
             disabled: false, // merge 显式复活(审查:继承 existing.disabled 会让合并体永不注入)
             ...(mergedReads > 0 ? { reads: mergedReads, lastReadMs: targets.reduce((m, t) => Math.max(m, t.lastReadMs ?? 0), 0) || undefined } : {}),

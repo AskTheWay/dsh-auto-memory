@@ -81,7 +81,7 @@ it('固化时在原记忆作用域保存新版本，禁用用户记忆后只匹�
       logger: { info() {}, warn() {} },
     } as unknown as Context
     const config = Config({ autoSummarize: true, minImportance: 0 } as Config)
-    const handle = registerConsolidation(ctx, store, config, undefined, (): SessionMemoryMode => mode)
+    const handle = registerConsolidation(ctx, store, config, record => appendAudit(root, record), (): SessionMemoryMode => mode)
     const run = async (id: string, candidate: typeof old & { scope: string }) => {
       const session = { id, header: { cwd } }
       output = JSON.stringify([candidate])
@@ -91,6 +91,11 @@ it('固化时在原记忆作用域保存新版本，禁用用户记忆后只匹�
       handlers.get('agent/disposed')!({ agent: { session, options: { provider: 'mock', model: 'mock' } } })
       await handle.flush()
     }
+    await run('oversized-timeout', { ...old, body: '项目正文'.repeat(501), scope: 'project' })
+    expect(await store.read(name, 'project', cwd)).toMatchObject({ body: old.body })
+    expect((await readAuditLog(root)).consolidation).toEqual([expect.objectContaining({
+      sessionId: 'oversized-timeout', outcome: 'completed', candidates: 1, written: 0, oversized: 1,
+    })])
     await run('change-timeout', { ...old, body: '部署超时为 45 秒。', scope: 'user' })
     const history = buildMemoryHistory(await store.list('project', cwd), name)
     expect(history).toMatchObject({ latest: 'deploy-timeout-v2', issues: [], versions: [

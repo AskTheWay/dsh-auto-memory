@@ -33,6 +33,7 @@ import { decideConsolidationAction, detectContradictions, words } from './matchi
 import { collectInstructionDigest } from './instructions.ts'
 import { parseProcedure } from './procedure.ts'
 import { isEventDate } from './event-date.ts'
+import { MAX_MEMORY_BODY_LENGTH } from './body-limit.ts'
 import type { MemoryEvidence, MemoryScope, MemoryStatus, MemoryType, SessionMemoryMode } from './types.ts'
 import type { ConsolidationRun } from './audit.ts'
 
@@ -207,17 +208,20 @@ export function isChitchat(text: string): boolean {
 
 /**
  * sanitize 单条候选:字段类型校验、name 归一化(不可归一化即丢弃)、
- * type 收窄、scope guard、长度截断;1.0.0 起统一标可信状态
+ * type 收窄、scope guard、正文字数上限;1.0.0 起统一标可信状态
  * (默认 candidate;正文命中指令注入模式则 disputed——store.write 单点
  * 还会再查一次 description,双保险幂等)。evidence 走调用点传入的
  * sessionId + LLM 摘录。返回 null 表示丢弃。
  */
-export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, opts?: { sessionId?: string; transcript?: string; userTurns?: readonly string[] }): SanitizedCandidate | null {
+export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, opts?: { sessionId?: string; transcript?: string; userTurns?: readonly string[]; onOversizedBody?: () => void }): SanitizedCandidate | null {
   try {
     const name = normalizeName(String(raw.name ?? ''))
     const description = String(raw.description ?? '').trim().slice(0, 160)
-    const originalBody = String(raw.body ?? '').trim()
-    const body = originalBody.slice(0, 2000)
+    const body = String(raw.body ?? '').trim()
+    if (body.length > MAX_MEMORY_BODY_LENGTH) {
+      opts?.onOversizedBody?.()
+      return null
+    }
     const title = typeof raw.title === 'string' && raw.title.trim().length > 0 ? raw.title.trim().slice(0, 80) : undefined
     if (description.length === 0 || body.length === 0) return null
     const type = asMemoryType(String(raw.type ?? 'reference'))
@@ -261,7 +265,7 @@ export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, o
       || raw.evidence.trim().length > 400
       || !opts?.userTurns?.some(turn => turn.replace(/\s+/g, ' ').includes(evidence.quote.replace(/\s+/g, ' '))))) return null
     if (correction !== undefined && !/^event-[a-f0-9]{32}$/.test(correction)) return null
-    if (procedure && (type !== 'feedback' || originalBody.length > 2000 || parseProcedure(body) === undefined || evidence === undefined
+    if (procedure && (type !== 'feedback' || parseProcedure(body) === undefined || evidence === undefined
       || !transcript?.replace(/\s+/g, ' ').includes(evidence.quote.replace(/\s+/g, ' ')))) return null
     return {
       name, title, description, type, body, scope, status,
@@ -324,6 +328,7 @@ ${instructions}- Persist: who the user is (role, expertise, durable preferences)
   existing name — reusing the name replaces the old version; a new name
   creates a duplicate.
 - Output AT MOST ${maxMemories} items. If nothing is worth persisting, output [].
+- Keep each "body" within ${MAX_MEMORY_BODY_LENGTH} UTF-16 code units; omit an item if it cannot be saved without losing essential details.
 - "importance" is 1-10: 8-10 = identity/durable preferences, 5-7 = project facts
   worth keeping, 1-4 = marginal references. Be conservative, not everything is 9.
 - "validUntilDays" is an optional shelf life for time-sensitive facts ONLY
@@ -478,6 +483,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       let outcome: ConsolidationRun['outcome'] = 'failed'
       let written = 0
       let candidateCount = 0
+      let oversized = 0
       try {
         // 空转写直接跳过(1.8.0 审查 minor):tool/call 污染标记可给仅有工具
         // 调用、零用户/助手转写的会话创建捕获——空 transcript 喂给 LLM 是
@@ -543,10 +549,15 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           return
         }
         candidateCount = candidates.length
-        const userTurns = cap.lines.filter(line => line.startsWith('USER: ')).map(line => line.slice(6))
+        const candidateContext = {
+          sessionId: agent.session.id,
+          transcript: cap.lines.join('\n\n'),
+          userTurns: cap.lines.filter(line => line.startsWith('USER: ')).map(line => line.slice(6)),
+          onOversizedBody: () => { oversized += 1 },
+        }
         for (const raw of candidates) {
           if (written >= options.autoSummarizeMaxMemories) break
-          const candidate = sanitizeCandidate(raw, userScope, { sessionId: agent.session.id, transcript: cap.lines.join('\n\n'), userTurns })
+          const candidate = sanitizeCandidate(raw, userScope, candidateContext)
           if (candidate === null) continue
           // 污染会话软封顶(1.8.0):identity 级权威(7-10)应只来自用户直述;
           // 有效分 = 显式打分 ?? 类型缺省(user=7/feedback=8)——封顶必须覆盖
@@ -684,7 +695,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       } finally {
         try {
           await recordResult?.({ kind: 'consolidation', ts: Date.now(), cwd, sessionId: agent.session.id,
-            outcome, candidates: candidateCount, written })
+            outcome, candidates: candidateCount, written, ...(oversized > 0 ? { oversized } : {}) })
         } catch { /* 审计失败不能改变固化结果。 */ }
       }
     })()

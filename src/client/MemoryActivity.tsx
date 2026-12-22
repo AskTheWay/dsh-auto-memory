@@ -195,6 +195,7 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
         {stats.consolidation ? <>
           <p><strong>{t(outcomeLabels[stats.consolidation.outcome])}</strong> · {formatDate(stats.consolidation.ts)}</p>
           <p className="dam-note">{workspaceName(stats.consolidation.cwd)} · {t('auditRunCounts', { candidates: stats.consolidation.candidates, written: stats.consolidation.written })}</p>
+          {stats.consolidation.oversized !== undefined && <p className="dam-note">{t('auditRunOversized', { count: stats.consolidation.oversized })}</p>}
         </> : stats.consolidationEnabled && <p className="dam-note">{t('auditRunEmpty')}</p>}
       </div>
     </section>}
