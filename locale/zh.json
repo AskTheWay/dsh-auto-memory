@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "自动记忆",
+    "description": "为 DeepSeek Harness 提供持久记忆:纯 Markdown、信任状态、原文证据与召回。在侧边栏打开「记忆」面板即可浏览、编辑和审计记忆;支持从 Claude Code 导入并导出到 AGENTS.md.",
+    "detail": "README.zh.md"
+  }
+}
