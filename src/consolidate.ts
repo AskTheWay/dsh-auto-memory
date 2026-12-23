@@ -414,6 +414,8 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   const active = new Set<Promise<void>>()
   const abort = new AbortController()
   let closing = false
+  // 关闭已过期限后的封口:流可能无视 abort 继续产出,封口后任务不得再落盘
+  let sealed = false
 
   ctx.on('session/event', (session, event) => {
     if (sessionMode?.(session) === 'off') return
@@ -519,6 +521,8 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           signal: abort.signal,
         }
         for await (const chunk of llm.stream(request)) assembler.push(chunk)
+        // 关闭已封口:流无视 abort 时仍可能产出,迟到的响应不得再落盘
+        if (sealed) { outcome = 'aborted'; return }
         // finish 是 getter 属性(非方法);失败/中止以终止分片形式返回,不是异常
         const finish = assembler.finish
         if (finish.kind === 'error') {
@@ -546,6 +550,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         candidateCount = candidates.length
         const userTurns = cap.lines.filter(line => line.startsWith('USER: ')).map(line => line.slice(6))
         for (const raw of candidates) {
+          if (sealed) { outcome = 'aborted'; return }
           if (written >= options.autoSummarizeMaxMemories) break
           const candidate = sanitizeCandidate(raw, userScope, { sessionId: agent.session.id, transcript: cap.lines.join('\n\n'), userTurns })
           if (candidate === null) continue
@@ -700,16 +705,20 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
 
   // 桌面关闭时 agent/disposed 可能刚触发。给已开始的固化短暂的落盘窗口，
   // 仍然取消慢模型；不改变触发时机，也不在关闭时加发请求。
+  // 流可能无视 abort:到点封口并中止,不再等待迟到的结果,封口后任务不得再落盘。
   ctx.effect(function* () {
     yield async () => {
       closing = true
-      if (active.size === 0) { abort.abort(); return }
-      const deadline = setTimeout(() => abort.abort(), 2_000)
+      if (active.size === 0) { sealed = true; abort.abort(); return }
+      let expire: () => void = () => {}
+      const expired = new Promise<void>(resolve => { expire = resolve })
+      const seal = (): void => { sealed = true; abort.abort(); expire() }
+      const deadline = setTimeout(seal, 2_000)
       try {
-        await Promise.allSettled([...active])
+        await Promise.race([Promise.allSettled([...active]), expired])
       } finally {
         clearTimeout(deadline)
-        abort.abort()
+        seal()
       }
     }
   }, 'dsh-auto-memory consolidation')
