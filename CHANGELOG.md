@@ -8,6 +8,12 @@ page (generated from this file at publish time).
 
 ## [Unreleased]
 
+## [1.14.1] - 2026-12-23
+
+### Added
+
+- Russian localization for the Memory panel, plugin manager metadata, and documentation. The translation covers the v1.14 controls and diagnostics; new untranslated strings fall back to English (#26, thanks @Anton-Russ).
+
 ## [1.14.0] - 2026-12-23
 
 ### Added
