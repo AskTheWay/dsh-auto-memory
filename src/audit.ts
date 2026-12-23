@@ -146,7 +146,14 @@ export interface AuditEntry {
   frozen?: boolean
 }
 
-export const CONSOLIDATION_OUTCOMES = ['completed', 'no-transcript', 'no-route', 'unavailable', 'truncated', 'invalid-output', 'aborted', 'failed'] as const
+export const CONSOLIDATION_OUTCOMES = ['completed', 'no-transcript', 'no-route', 'unavailable', 'truncated', 'invalid-output', 'aborted', 'model-failed', 'failed'] as const
+
+export interface ConsolidationFilters {
+  minImportance: number
+  belowImportance: number
+  chitchat: number
+  invalid: number
+}
 
 export interface ConsolidationRun {
   kind: 'consolidation'
@@ -157,10 +164,19 @@ export interface ConsolidationRun {
   candidates: number
   written: number
   oversized?: number
+  filters?: ConsolidationFilters
+  trigger?: 'manual'
 }
 
 function isAuditTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8_640_000_000_000_000
+}
+
+function validConsolidationFilters(value: ConsolidationFilters | undefined, unaccounted: number): value is ConsolidationFilters {
+  if (value === undefined || value === null || !Number.isFinite(value.minImportance)) return false
+  const counts = [value.belowImportance, value.chitchat, value.invalid]
+  return counts.every(count => Number.isSafeInteger(count) && count >= 0)
+    && counts.reduce((sum, count) => sum + count, 0) <= unaccounted
 }
 
 /** 读取全部审计条目(坏行跳过——对齐官方 jsonl 崩溃恢复语义:丢弃不完整尾行;文件不存在返回空)。 */
@@ -189,8 +205,14 @@ export async function readAuditLog(rootDir: string): Promise<{ injections: Audit
           && typeof run.written === 'number' && Number.isSafeInteger(run.written) && run.written >= 0 && run.written <= run.candidates) {
           const oversized = typeof run.oversized === 'number' && Number.isSafeInteger(run.oversized)
             && run.oversized > 0 && run.oversized <= run.candidates - run.written ? run.oversized : undefined
+          const filters = validConsolidationFilters(run.filters, run.candidates - run.written - (oversized ?? 0))
+            ? run.filters : undefined
           consolidation.push({ kind: run.kind, ts: run.ts, cwd: run.cwd, sessionId: run.sessionId,
-            outcome: run.outcome, candidates: run.candidates, written: run.written, ...(oversized !== undefined ? { oversized } : {}) })
+            outcome: run.outcome, candidates: run.candidates, written: run.written,
+            ...(run.trigger === 'manual' ? { trigger: 'manual' } : {}),
+            ...(oversized !== undefined ? { oversized } : {}), ...(filters !== undefined ? { filters: {
+              minImportance: filters.minImportance, belowImportance: filters.belowImportance, chitchat: filters.chitchat, invalid: filters.invalid,
+            } } : {}) })
         }
         continue
       }

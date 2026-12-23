@@ -62,18 +62,18 @@ describe('dsh-auto-memory 插件挂载', () => {
     expect(() => renderPrompt(assembly)).not.toThrow()
   })
 
-  it('memory_write 拒绝超长覆盖并保留先前正文', async () => {
+  it.each([2000, 4500])('memory_write 拒绝超过配置上限 %s 的覆盖并保留先前正文', async limit => {
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(ToolRuntime, {})
-    await ctx.plugin(autoMemory, autoMemory.Config({ memoryDir: root } as autoMemory.Config))
+    await ctx.plugin(autoMemory, autoMemory.Config({ memoryDir: root, maxBodyChars: limit } as autoMemory.Config))
     const tool = ctx.tools.get('memory_write')!
     const cwd = join(root, 'workspace')
     const id = 'length-limit' as SessionId
     const session = Session.create(id, [], { id, cwd, version: SESSION_FORMAT_VERSION, createdAt: 1, isSeeded: false })
     const exec = { agent: { session } } as Parameters<typeof tool.execute>[1]
-    const payload = { name: 'length-limit', type: 'project', description: 'Preserves the tail', body: 'x'.repeat(1996) + 'TAIL' }
+    const payload = { name: 'length-limit', type: 'project', description: 'Preserves the tail', body: 'x'.repeat(limit - 4) + 'TAIL' }
     await expect(tool.execute(payload, exec)).resolves.toMatchObject({ operation: 'created' })
-    await expect(tool.execute({ ...payload, body: payload.body + '🙂' }, exec)).rejects.toThrow(/2002.*2000/)
+    await expect(tool.execute({ ...payload, body: payload.body + '🙂' }, exec)).rejects.toThrow(new RegExp(`${limit + 2}.*${limit}`))
     expect(await new MemoryStore(root).read(payload.name, 'project', cwd)).toMatchObject({ body: payload.body })
   })
 

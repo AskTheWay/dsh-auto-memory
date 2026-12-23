@@ -94,12 +94,12 @@ export const PANEL_CSS = `
 .dam-btn:not(:disabled):hover, .dam-icon-btn:not(:disabled):hover { background: var(--dam-hover); }
 .dam-btn-quiet { background: transparent; border-color: transparent; }
 .dam-btn-primary {
-  background: var(--dam-accent);
-  border-color: var(--dam-accent);
-  color: var(--dsw-alias-label-inverse, #fff);
+  background: var(--dsw-alias-button-primary-fill, #315fb3);
+  border-color: transparent;
+  color: var(--dsw-alias-label-primary-foreground, #fff);
   font-weight: 600;
 }
-.dam-btn-primary:not(:disabled):hover { background: color-mix(in srgb, var(--dam-accent) 89%, var(--dam-ink)); }
+.dam-btn-primary:not(:disabled):hover { background: var(--dsw-alias-button-primary-hover, #274d96); }
 .dam-btn-danger { color: var(--dam-danger); border-color: color-mix(in srgb, var(--dam-danger) 55%, var(--dam-line)); }
 .dam-btn-danger:not(:disabled):hover { background: color-mix(in srgb, var(--dam-danger) 10%, var(--dam-surface)); }
 .dam-text-action {

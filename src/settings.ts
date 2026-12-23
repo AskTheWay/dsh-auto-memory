@@ -17,6 +17,7 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { withLockRecovery } from './store.ts'
+import { MEMORY_BODY_LENGTH_SETTING } from './body-limit.ts'
 
 /** 设置文件名(记忆根目录下)。 */
 export const SETTINGS_FILENAME = 'settings.json'
@@ -24,6 +25,7 @@ export const SETTINGS_FILENAME = 'settings.json'
 /** 可覆盖字段的白名单与范围(运行时设置;与 Config 字段同名)。 */
 export const SETTABLE_FIELDS = {
   maxBytes: { kind: 'number', min: 1024, max: 65_536, step: 512 },
+  maxBodyChars: MEMORY_BODY_LENGTH_SETTING,
   minImportance: { kind: 'number', min: 0, max: 10, step: 1 },
   staleAfterDays: { kind: 'number', min: 0, max: 3650, step: 1 },
   autoSummarize: { kind: 'boolean' },
@@ -41,6 +43,11 @@ function validateField(field: SettableField, value: unknown): number | boolean |
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) return undefined
   if (value < spec.min || value > spec.max) return undefined
   return value
+}
+
+export function invalidSettingsFields(patch: Record<string, unknown>): SettableField[] {
+  return (Object.keys(SETTABLE_FIELDS) as SettableField[]).filter(field =>
+    Object.hasOwn(patch, field) && patch[field] !== null && validateField(field, patch[field]) === undefined)
 }
 
 /** 解析+逐字段校验(坏字段丢弃);供 loadSettings 与锁内读共用。 */

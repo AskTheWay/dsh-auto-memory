@@ -12,8 +12,30 @@ type WorkspaceResult = { cwd: string; source: AuditStats; data: AuditStats | nul
 
 const outcomeLabels = {
   completed: 'auditRunCompleted', 'no-transcript': 'auditRunNoTranscript', 'no-route': 'auditRunNoRoute', unavailable: 'auditRunUnavailable',
-  truncated: 'auditRunTruncated', 'invalid-output': 'auditRunInvalid', aborted: 'auditRunAborted', failed: 'auditRunFailed',
+  truncated: 'auditRunTruncated', 'invalid-output': 'auditRunInvalid', aborted: 'auditRunAborted', 'model-failed': 'auditRunModelFailed', failed: 'auditRunFailed',
 } as const satisfies Record<ConsolidationRun['outcome'], Parameters<Translate>[0]>
+
+export function ConsolidationDetails({ run, enabled, t }: { run?: ConsolidationRun | null; enabled: boolean; t: Translate }): ReactNode {
+  const filters = run?.filters
+  const other = run && filters ? run.candidates - run.written - (run.oversized ?? 0)
+    - filters.belowImportance - filters.chitchat - filters.invalid : 0
+  return <div className="dam-audit-run">
+    {!enabled && <p className="dam-note">{t('auditRunDisabled')}</p>}
+    {run ? <>
+      <p><strong>{t(outcomeLabels[run.outcome])}</strong> · {formatDate(run.ts)}{run.trigger === 'manual' && <> · {t('extractManual')}</>}</p>
+      <p className="dam-note">{workspaceName(run.cwd)} · {t('auditSession')}: <code>{run.sessionId}</code></p>
+      <p className="dam-note">{t('auditRunCounts', { candidates: run.candidates, written: run.written })}</p>
+      {run.outcome === 'completed' && run.candidates === 0 && <p className="dam-note">{t('auditRunNoCandidates')}</p>}
+      {filters && filters.belowImportance > 0 && <p className="dam-note">
+        {t('auditRunBelowImportance', { count: filters.belowImportance, threshold: filters.minImportance })}
+      </p>}
+      {filters && filters.chitchat > 0 && <p className="dam-note">{t('auditRunChitchat', { count: filters.chitchat })}</p>}
+      {filters && filters.invalid > 0 && <p className="dam-note">{t('auditRunInvalidCandidates', { count: filters.invalid })}</p>}
+      {run.oversized !== undefined && <p className="dam-note">{t('auditRunOversized', { count: run.oversized })}</p>}
+      {run.outcome === 'completed' && other > 0 && <p className="dam-note">{t('auditRunOtherSkipped', { count: other })}</p>}
+    </> : enabled && <p className="dam-note">{t('auditRunEmpty')}</p>}
+  </div>
+}
 
 function memoryIdentity({ scope, slug, name }: MemoryTarget): string {
   return JSON.stringify([scope, slug, name])
@@ -190,14 +212,7 @@ function ActivityView({ t, stats, groups, budget, active, onLocate, canLocate }:
 
     {stats.consolidationEnabled !== undefined && <section className="dam-surface">
       <header className="dam-section-head"><h2>{t('auditConsolidation')}</h2></header>
-      <div className="dam-audit-run">
-        {!stats.consolidationEnabled && <p className="dam-note">{t('auditRunDisabled')}</p>}
-        {stats.consolidation ? <>
-          <p><strong>{t(outcomeLabels[stats.consolidation.outcome])}</strong> · {formatDate(stats.consolidation.ts)}</p>
-          <p className="dam-note">{workspaceName(stats.consolidation.cwd)} · {t('auditRunCounts', { candidates: stats.consolidation.candidates, written: stats.consolidation.written })}</p>
-          {stats.consolidation.oversized !== undefined && <p className="dam-note">{t('auditRunOversized', { count: stats.consolidation.oversized })}</p>}
-        </> : stats.consolidationEnabled && <p className="dam-note">{t('auditRunEmpty')}</p>}
-      </div>
+      <ConsolidationDetails run={stats.consolidation} enabled={stats.consolidationEnabled} t={t} />
     </section>}
 
     {(memoryRows.length > 0 || projects.length > 0) && <div className="dam-audit-tables">

@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from 'react'
 import { DEFAULT_MAX_BYTES } from '../budget.ts'
+import { MEMORY_BODY_LENGTH_SETTING } from '../body-limit.ts'
 import type { MemoryFace } from './index.ts'
 import { formatBytes, type SettingsView, type Translate } from './panel-model.tsx'
 
 const fields = {
   maxBytes: { label: 'setMaxBytes', hint: 'setMaxBytesHint', min: 1024, max: 65_536, step: 512 },
+  maxBodyChars: { ...MEMORY_BODY_LENGTH_SETTING, label: 'setBodyLimit', hint: 'setBodyLimitHint' },
   staleAfterDays: { label: 'setStaleDays', hint: 'setStaleDaysHint', min: 0, max: 3650, step: 1 },
   minImportance: { label: 'setMinImportance', hint: 'setMinImportanceHint', min: 0, max: 10, step: 1 },
   autoSummarizeMaxMemories: { label: 'setAutoSummarizeMax', hint: 'settingsMaxHint', min: 1, max: 20, step: 1 },
@@ -87,6 +89,7 @@ export function MemorySettings({ t, settings, busy, configSet, act }: SettingsPr
         })}
       </div>
       {numeric('maxBytes')}
+      {numeric('maxBodyChars')}
       {numeric('staleAfterDays')}
     </section>
     <section className="dam-surface">

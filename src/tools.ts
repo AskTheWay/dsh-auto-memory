@@ -28,7 +28,7 @@ import { buildMemoryHistory, HISTORY_ISSUES, parseMemoryInstant, resolveMemoryAt
 import { projectKey } from './store.ts'
 import { expandLinks } from './links.ts'
 import { isEventDate } from './event-date.ts'
-import { MAX_MEMORY_BODY_LENGTH, memoryBodyLengthError } from './body-limit.ts'
+import { memoryBodyLengthError } from './body-limit.ts'
 import type { MemoryScope, SessionMemoryMode } from './types.ts'
 
 const recallFields = {
@@ -66,7 +66,7 @@ function parseExplicitScope(raw: string | undefined): MemoryScope | undefined {
 
 /** 注册记忆工具。 */
 /** 注册记忆工具。enableUserScope/maxBytes 传**可变配置对象**(1.4.0 设置中心热切换;读时求值)。 */
-export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { enableUserScope: boolean, maxBytes: number }, options: {
+export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { enableUserScope: boolean, maxBytes: number, maxBodyChars?: number }, options: {
   worktrees?: WorktreeReferences
   sessionMode?: (session: Session | undefined) => SessionMemoryMode
   onSearch?: (event: SearchExposure) => Promise<void>
@@ -140,7 +140,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       },
       body: {
         type: 'string', required: true,
-        description: `Markdown fact, at most ${String(MAX_MEMORY_BODY_LENGTH)} UTF-16 code units. Cross-link with [[other-name]]. Ordinary feedback uses **Why:** and **How to apply:** lines.`,
+        description: 'Markdown fact. If the body exceeds the configured limit, the write reports the length and limit and leaves the existing memory unchanged. Cross-link with [[other-name]]. Ordinary feedback uses **Why:** and **How to apply:** lines.',
       },
       procedure: { type: 'boolean', description: 'Propose a reusable, previously validated procedure for human review. Use type feedback and four Markdown sections: ## Preconditions, ## Steps, ## Verification, ## Source. Record the successful check and where it was observed.' },
       title: {
@@ -191,7 +191,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       // 未显式指定 scope:先在可访问层内查重,命中层即更新层;未命中落到 project
       const explicit = parseExplicitScope(args.scope)
       if (explicit !== undefined) policy.scopes(explicit)
-      const bodyError = memoryBodyLengthError(args.body)
+      const bodyError = memoryBodyLengthError(args.body, config.maxBodyChars)
       if (bodyError !== undefined) throw new Error(bodyError.error)
       const existing = await store.findIn(name, policy.scopes(), cwd)
       const scope = explicit ?? existing?.scope ?? 'project'

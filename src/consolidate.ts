@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 // 类型:SessionEvent(事件判别联合)与 Agent/AgentOptions 的声明合并
 import type { Session } from '@deepseek-ai/dsh-session'
-import type {} from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
@@ -33,9 +33,9 @@ import { decideConsolidationAction, detectContradictions, words } from './matchi
 import { collectInstructionDigest } from './instructions.ts'
 import { parseProcedure } from './procedure.ts'
 import { isEventDate } from './event-date.ts'
-import { MAX_MEMORY_BODY_LENGTH } from './body-limit.ts'
+import { memoryBodyLimit } from './body-limit.ts'
 import type { MemoryEvidence, MemoryScope, MemoryStatus, MemoryType, SessionMemoryMode } from './types.ts'
-import type { ConsolidationRun } from './audit.ts'
+import type { ConsolidationFilters, ConsolidationRun } from './audit.ts'
 
 // dsh-subagent 在 AgentOptions 上声明的字段(此处同样声明合并,不引入对
 // dsh-subagent 的依赖;SessionHeader.delegationDepth 官方类型已有,无需重复声明)
@@ -64,6 +64,7 @@ export interface ConsolidationOptions {
   autoSummarize: boolean
   autoSummarizeMaxMemories: number
   autoSummarizeMaxTokens: number
+  maxBodyChars?: number
   enableUserScope: boolean
   /** #17 候选有效分(importance ?? DEFAULT_IMPORTANCE[type])低于此值丢弃;0 禁用。 */
   minImportance: number
@@ -213,12 +214,12 @@ export function isChitchat(text: string): boolean {
  * 还会再查一次 description,双保险幂等)。evidence 走调用点传入的
  * sessionId + LLM 摘录。返回 null 表示丢弃。
  */
-export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, opts?: { sessionId?: string; transcript?: string; userTurns?: readonly string[]; onOversizedBody?: () => void }): SanitizedCandidate | null {
+export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, opts?: { sessionId?: string; transcript?: string; userTurns?: readonly string[]; onOversizedBody?: () => void; maxBodyChars?: number }): SanitizedCandidate | null {
   try {
     const name = normalizeName(String(raw.name ?? ''))
     const description = String(raw.description ?? '').trim().slice(0, 160)
     const body = String(raw.body ?? '').trim()
-    if (body.length > MAX_MEMORY_BODY_LENGTH) {
+    if (body.length > memoryBodyLimit(opts?.maxBodyChars)) {
       opts?.onOversizedBody?.()
       return null
     }
@@ -288,7 +289,7 @@ export function sanitizeCandidate(raw: RawCandidate, enableUserScope: boolean, o
  * 已记载的约束,避免把"代码注释用中文"这类稳定约束再固化成记忆(分诊规则:
  * 人写稳定约束→AGENTS.md,模型动态事实→记忆,同一事实只落一处)。
  */
-export function buildConsolidationPrompt(existingNames: string[], transcript: string, maxMemories: number, instructionsDigest?: string, knownEvents?: string): string {
+export function buildConsolidationPrompt(existingNames: string[], transcript: string, maxMemories: number, instructionsDigest?: string, knownEvents?: string, maxBodyChars?: number): string {
   const known = existingNames.length > 0 ? existingNames.join(', ') : '(none)'
   const instructions = instructionsDigest !== undefined && instructionsDigest.trim().length > 0
     ? `The workspace instruction files below are ALREADY injected into every session of this
@@ -302,7 +303,7 @@ ${instructionsDigest}
 `
     : ''
   return `You are the memory-consolidation step of a coding agent. Below is a transcript
-summary of a session that just ended. Extract NEW facts worth persisting across
+excerpt from a session. Extract NEW facts worth persisting across
 sessions for this user, following these rules:
 
 ${instructions}- Persist: who the user is (role, expertise, durable preferences); corrections or
@@ -328,7 +329,7 @@ ${instructions}- Persist: who the user is (role, expertise, durable preferences)
   existing name — reusing the name replaces the old version; a new name
   creates a duplicate.
 - Output AT MOST ${maxMemories} items. If nothing is worth persisting, output [].
-- Keep each "body" within ${MAX_MEMORY_BODY_LENGTH} UTF-16 code units; omit an item if it cannot be saved without losing essential details.
+- Keep each "body" within ${memoryBodyLimit(maxBodyChars)} UTF-16 code units; omit an item if it cannot be saved without losing essential details.
 - "importance" is 1-10: 8-10 = identity/durable preferences, 5-7 = project facts
   worth keeping, 1-4 = marginal references. Be conservative, not everything is 9.
 - "validUntilDays" is an optional shelf life for time-sensitive facts ONLY
@@ -407,6 +408,33 @@ export interface ConsolidationHandle {
   flush: () => Promise<void>
   /** 会话清理钩子(注入侧同会话清冻结词集时一并调)。 */
   cleanup: (sessionId: string) => void
+  extractNow: (agent: Agent) => Promise<ManualConsolidationResult>
+}
+
+export type ManualConsolidationError = 'session-blocked' | 'unsupported' | 'busy' | 'no-transcript' | 'already-processed'
+export type ManualConsolidationResult = { run: ConsolidationRun } | { code: ManualConsolidationError }
+
+function isChildAgent(agent: Agent): boolean {
+  return agent.session.header.origin === 'subagent'
+    || Math.max(agent.session.header.delegationDepth ?? 0, agent.options.subagentDepth ?? 0) > 0
+}
+
+async function consumeUntilAborted(stream: AsyncIterable<Parameters<BlockAssembler['push']>[0]>, assembler: BlockAssembler, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  const interrupted = Promise.withResolvers<void>()
+  const onAbort = () => { interrupted.resolve() }
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    await Promise.race([interrupted.promise, (async () => {
+      for await (const chunk of stream) {
+        if (signal.aborted) break
+        assembler.push(chunk)
+      }
+    })()])
+    signal.throwIfAborted()
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
 }
 
 export function registerConsolidation(ctx: Context, store: MemoryStore, options: ConsolidationOptions,
@@ -416,11 +444,10 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
   const captures = new Map<string, SessionCapture>()
   // autoSummarize=false 时无固化,但仍保留 USER 捕获(#18 相关性截断的词集源,
   // 与固化开关解耦——注入侧的相关性不应依赖后台总结是否开启)
-  const active = new Set<Promise<void>>()
+  const active = new Map<string, Promise<ConsolidationRun>>()
+  const processed = new WeakSet<string[]>()
   const abort = new AbortController()
   let closing = false
-  // 关闭已过期限后的封口:流可能无视 abort 继续产出,封口后任务不得再落盘
-  let sealed = false
 
   ctx.on('session/event', (session, event) => {
     if (sessionMode?.(session) === 'off') return
@@ -464,8 +491,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
     // 的 captures Map 随子代理会话无界增长(审查 major 修复)
     captures.delete(agent.session.id)
     // 过滤 subagent:固化只针对根会话(child 的内容会在父会话流中体现)
-    const depth = Math.max(agent.session.header.delegationDepth ?? 0, agent.options.subagentDepth ?? 0)
-    if (depth > 0) {
+    if (isChildAgent(agent)) {
       // 污染传播(1.8.0 审查 minor 修复):subagent/agent-team 委派的外部检索
       // 落在子会话(tool/call 事件不镜像父),不传播则父会话固化其转述的
       // 外部结论时无警示无封顶——恰是该特性要抓的核心场景
@@ -480,14 +506,22 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       return
     }
     const cwd = cap.cwd ?? agent.session.header.cwd
-    if (cwd === undefined) return
+    if (cwd === undefined || active.has(agent.session.id) || processed.has(cap.lines)) return
+    void startRun(agent, cap, cwd, mode)
+  })
 
-    const task = (async (): Promise<void> => {
+  function startRun(agent: Agent, capture: SessionCapture, cwd: string, mode: SessionMemoryMode, manualSignal?: AbortSignal): Promise<ConsolidationRun> {
+    const cap = { ...capture }
+    const id = agent.session.id
+    const signal = manualSignal === undefined ? abort.signal : AbortSignal.any([abort.signal, manualSignal])
+    const task = (async (): Promise<ConsolidationRun> => {
       let outcome: ConsolidationRun['outcome'] = 'failed'
       let written = 0
       let candidateCount = 0
       let oversized = 0
-      try {
+      let filters: ConsolidationFilters | undefined
+      const run = async (): Promise<void> => {
+        signal.throwIfAborted()
         // 空转写直接跳过(1.8.0 审查 minor):tool/call 污染标记可给仅有工具
         // 调用、零用户/助手转写的会话创建捕获——空 transcript 喂给 LLM 是
         // 纯浪费且产物必为 []
@@ -505,6 +539,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         // 模型只固化用户自己陈述的事实(Codex disable_on_external_context 的
         // 软降级形态:不硬排除,"上网查完让我记住结论"仍合法)
         const pollutionNote = pollutionNoteFor(cap.polluted)
+        const maxBodyChars = memoryBodyLimit(options.maxBodyChars)
         const prompt = buildConsolidationPrompt(
           existing.filter(r => !r.event).map(r => r.name),
           pollutionNote + cap.lines.join('\n\n'),
@@ -513,6 +548,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           existing.filter(r => r.event && r.status === 'candidate' && !r.disabled)
             .sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0)).slice(0, 20)
             .map(r => JSON.stringify({ name: r.name, scope: r.scope, occurredOn: r.occurredOn, description: r.description })).join('\n'),
+          maxBodyChars,
         )
         const assembler = new BlockAssembler()
         const request: GenerateOptions = {
@@ -523,12 +559,12 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
             source: { kind: 'dsh-auto-memory' },
           })],
           maxTokens: options.autoSummarizeMaxTokens,
-          sessionId: agent.session.id,
-          signal: abort.signal,
+          sessionId: id,
+          signal,
         }
-        for await (const chunk of llm.stream(request)) assembler.push(chunk)
-        // 关闭已封口:流无视 abort 时仍可能产出,迟到的响应不得再落盘
-        if (sealed) { outcome = 'aborted'; return }
+        outcome = 'model-failed'
+        signal.throwIfAborted()
+        await consumeUntilAborted(llm.stream(request), assembler, signal)
         // finish 是 getter 属性(非方法);失败/中止以终止分片形式返回,不是异常
         const finish = assembler.finish
         if (finish.kind === 'error') {
@@ -543,6 +579,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           ctx.logger.warn('[dsh-auto-memory] consolidation output truncated at max_tokens; raising autoSummarizeMaxTokens is recommended')
           return
         }
+        outcome = 'failed'
         const text = assembler.blocks()
           .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
           .map(b => b.text)
@@ -554,17 +591,34 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           return
         }
         candidateCount = candidates.length
+        filters = { minImportance: options.minImportance, belowImportance: 0, chitchat: 0, invalid: 0 }
+        const rejectNew = (candidate: Pick<SanitizedCandidate, 'importance' | 'type' | 'body'>, counts: ConsolidationFilters): boolean => {
+          if ((candidate.importance ?? DEFAULT_IMPORTANCE[candidate.type]) < counts.minImportance) {
+            counts.belowImportance += 1
+            return true
+          }
+          if (isChitchat(candidate.body)) {
+            counts.chitchat += 1
+            return true
+          }
+          return false
+        }
         const candidateContext = {
+          maxBodyChars,
           sessionId: agent.session.id,
           transcript: cap.lines.join('\n\n'),
           userTurns: cap.lines.filter(line => line.startsWith('USER: ')).map(line => line.slice(6)),
           onOversizedBody: () => { oversized += 1 },
         }
         for (const raw of candidates) {
-          if (sealed) { outcome = 'aborted'; return }
+          signal.throwIfAborted()
           if (written >= options.autoSummarizeMaxMemories) break
+          const oversizedBefore = oversized
           const candidate = sanitizeCandidate(raw, userScope, candidateContext)
-          if (candidate === null) continue
+          if (candidate === null) {
+            if (oversizedBefore === oversized) filters.invalid += 1
+            continue
+          }
           // 污染会话软封顶(1.8.0):identity 级权威(7-10)应只来自用户直述;
           // 有效分 = 显式打分 ?? 类型缺省(user=7/feedback=8)——封顶必须覆盖
           // 缺省路径,否则 user/feedback 缺省分 7/8 落盘高于帽 6 绕过(审查修复)。
@@ -576,6 +630,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           const pollutionCapped = polluted && rawEffective > 6
           if (pollutionCapped) candidate.importance = 6
           const existingAll = userScope ? await store.listAll(cwd) : await store.list('project', cwd)
+          signal.throwIfAborted()
           // 同一性判定(0.7.0 更新替换语义):name 锚定/精确同名/描述复述 → 更新
           // 现有记忆(复用其 name/scope 与生命周期,覆写内容)而非跳过或并存;
           // 无匹配 → 新建。L3 暴露的两 bug(新旧并存、同义重复)由此闭环。
@@ -588,8 +643,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
               record.name === correctsEvent && record.scope === event.scope && record.event)
             if (correctsEvent !== undefined && (target?.status !== 'candidate' || !target.evidence || target.disabled)) continue
             if (target?.evidence?.quote === candidate.evidence.quote) continue
-            if (target === undefined && ((event.importance ?? DEFAULT_IMPORTANCE[event.type]) < options.minImportance
-              || isChitchat(event.body))) continue
+            if (target === undefined && rejectNew(event, filters)) continue
             // The source quote identifies an occurrence across extraction retries. The title remains human-readable.
             const id = createHash('sha256').update(JSON.stringify([
               event.occurredOn ?? '', candidate.evidence.quote.normalize('NFC').replace(/\s+/g, ' '),
@@ -608,9 +662,7 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
           const decision = decideConsolidationAction(candidate, sameKind)
           if (decision.action === 'create') {
             if (existingAll.some(record => record.name === candidate.name && record.scope === candidate.scope && (record.event || record.procedure !== candidate.procedure))) continue
-            const effectiveImportance = candidate.importance ?? DEFAULT_IMPORTANCE[candidate.type]
-            if (effectiveImportance < options.minImportance) continue
-            if (isChitchat(candidate.body)) continue
+            if (rejectNew(candidate, filters)) continue
           }
           if (decision.action === 'update') {
             // A later session can suggest a new procedure. It cannot silently replace approved instructions.
@@ -644,9 +696,11 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
                 onlyIfAbsent: true,
               }, decision.target.scope, cwd)
               if (next === null) continue
+              written += 1
               try {
                 const old = await store.read(decision.target.name, decision.target.scope, cwd)
                 if (old !== null && old.status !== 'superseded') {
+                  signal.throwIfAborted()
                   await store.write({
                     name: old.name,
                     ...(old.title !== undefined ? { title: old.title } : {}),
@@ -663,7 +717,6 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
                 // 半链(新已写、旧未标):不中止本批剩余候选——near-duplicate 兜底
                 ctx.logger.warn(`[dsh-auto-memory] supersede second step failed: ${String(error)}`)
               }
-              written += 1
               continue
             }
             // update 分支不传 status/evidence(审查 major 修复:sanitize 恒带
@@ -696,37 +749,40 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
         }
         outcome = 'completed'
         if (written > 0) ctx.logger.info(`[dsh-auto-memory] consolidated ${written} memor${written === 1 ? 'y' : 'ies'}`)
-      } catch (error) {
-        ctx.logger.warn(`[dsh-auto-memory] consolidation failed: ${String(error)}`)
-      } finally {
-        try {
-          await recordResult?.({ kind: 'consolidation', ts: Date.now(), cwd, sessionId: agent.session.id,
-            outcome, candidates: candidateCount, written, ...(oversized > 0 ? { oversized } : {}) })
-        } catch { /* 审计失败不能改变固化结果。 */ }
       }
+      try {
+        await run()
+        if (signal.aborted) outcome = 'aborted'
+      } catch (error) {
+        if (signal.aborted) outcome = 'aborted'
+        else ctx.logger.warn(`[dsh-auto-memory] consolidation failed: ${String(error)}`)
+      }
+      const result: ConsolidationRun = { kind: 'consolidation', ts: Date.now(), cwd, sessionId: id,
+        outcome, candidates: candidateCount, written, ...(oversized > 0 ? { oversized } : {}),
+        ...(filters !== undefined ? { filters } : {}), ...(manualSignal !== undefined ? { trigger: 'manual' } : {}) }
+      if (result.outcome === 'completed') processed.add(cap.lines)
+      try { await recordResult?.(result) } catch { /* 审计失败不能改变固化结果。 */ }
+      return result
     })()
-    active.add(task)
-    void task.finally(() => { active.delete(task) })
-  })
+    active.set(id, task)
+    void task.then(() => active.delete(id), () => active.delete(id))
+    return task
+  }
 
   // 会话离开 live store 时兜底清理缓冲(agent/disposed 未覆盖的关闭路径)
   ctx.on('session/disposed', session => {
     captures.delete(session.id)
   })
 
-  // 桌面关闭时 agent/disposed 可能刚触发。给已开始的固化短暂的落盘窗口，
-  // 仍然取消慢模型；不改变触发时机，也不在关闭时加发请求。
-  // 流可能无视 abort:到点封口并中止,不再等待迟到的结果,封口后任务不得再落盘。
   ctx.effect(function* () {
     yield async () => {
       closing = true
-      if (active.size === 0) { sealed = true; abort.abort(); return }
-      let expire: () => void = () => {}
-      const expired = new Promise<void>(resolve => { expire = resolve })
-      const seal = (): void => { sealed = true; abort.abort(); expire() }
+      if (active.size === 0) { abort.abort(); return }
+      const expired = Promise.withResolvers<void>()
+      const seal = (): void => { abort.abort(); expired.resolve() }
       const deadline = setTimeout(seal, 2_000)
       try {
-        await Promise.race([Promise.allSettled([...active]), expired])
+        await Promise.race([Promise.allSettled([...active.values()]), expired.promise])
       } finally {
         clearTimeout(deadline)
         seal()
@@ -746,8 +802,25 @@ export function registerConsolidation(ctx: Context, store: MemoryStore, options:
       if (userLines.length === 0) return undefined
       return userLines.map(line => line.slice('USER: '.length)).join('\n').slice(0, 1200)
     },
-    flush: () => Promise.allSettled([...active]).then(() => undefined),
+    flush: () => Promise.allSettled([...active.values()]).then(() => undefined),
     cleanup: sessionId => { captures.delete(sessionId) },
+    async extractNow(agent) {
+      const mode = sessionMode?.(agent.session) ?? 'default'
+      if (mode === 'off' || isChildAgent(agent)) return { code: 'session-blocked' }
+      if (typeof agent.runMaintenance !== 'function') return { code: 'unsupported' }
+      if (closing || agent.status !== 'idle' || active.has(agent.session.id)) return { code: 'busy' }
+      const cap = captures.get(agent.session.id)
+      const cwd = cap?.cwd ?? agent.session.header.cwd
+      if (cap === undefined || cap.lines.length === 0 || cwd === undefined) return { code: 'no-transcript' }
+      if (processed.has(cap.lines)) return { code: 'already-processed' }
+      let task: Promise<ConsolidationRun>
+      try {
+        task = agent.runMaintenance(signal => startRun(agent, cap, cwd, mode, signal))
+      } catch {
+        return { code: 'busy' }
+      }
+      return { run: await task }
+    },
   }
 }
 

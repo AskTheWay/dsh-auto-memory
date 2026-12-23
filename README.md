@@ -112,7 +112,7 @@ calls `memory_write` / `memory_read` / `memory_list` / `memory_search` /
 over piling up**, absolute dates only, `[[name]]` cross-links, `feedback`
 memories carry **Why:** / **How to apply:** lines.
 
-Saving or merging a memory body over 2,000 UTF-16 code units fails without changing the existing entries. Shorten the body or split it into separate memories. Automatic consolidation skips oversized bodies and reports the count in Activity. This limit is separate from the injection budget.
+Saving or merging a body over the configured limit fails without changing existing entries. The default is 2,000 UTF-16 code units; `maxBodyChars` can raise it to 16,000 in Memory → Settings. Automatic consolidation skips oversized bodies and reports the count in Activity. This limit is separate from the injection budget.
 
 ## The memory panel
 
@@ -123,6 +123,8 @@ truncation boards), the health board, and the Claude Code import/export
 bridges.
 
 The library searches body text and keywords in user memory and the current workspace. Record details show whether the file is listed in the current index. The activity tab filters by workspace and shows the budget and snapshot phase for each recorded injection, as well as the most recent automatic consolidation result.
+
+If nothing was saved, check **Activity → Latest consolidation**. It shows which session ran, whether the model returned candidates, and how many fell below that run's importance threshold. Automatic consolidation runs at session end, not after every reply. Use **Activity → Extract now** on an open, idle session to process the conversation buffered by this DSH process without quitting. Manual extraction uses the session model, even if automatic consolidation is off (then it only has buffered user input), and won't resend the same batch after a successful run.
 
 ![Injection log with budget chart and the latest consolidation](imgs/image-2.png)
 
@@ -254,6 +256,10 @@ Then just talk to your agent: say *"remember that I prefer Chinese comments"*,
 open the **Memory** panel in the web UI, or watch the injection stats fill up
 after a few sessions.
 
+### Using Research Graph alongside Memory
+
+[DSH Research Graph](https://github.com/benz-ai-x/dsh-research-graph) organizes sessions and source-linked knowledge cards; Memory supplies persistent facts to agents. Its maintainer [reported installing both](https://github.com/AskTheWay/dsh-auto-memory/issues/25), starting, and stopping DSH Web `0.2.3-alpha.3` with Research Graph `0.2.3-alpha.3` and Memory `1.12.0`. That check did not cover day-to-day workflows. The plugins do not sync their stores.
+
 ## Configuration
 
 Two layers, hottest knobs first:
@@ -270,6 +276,7 @@ snapshot. Stored as overrides in the memory root's `settings.json`
 | field | range | default | what it does |
 | --- | --- | --- | --- |
 | `maxBytes` | 1024–65536 | 16384 | injection budget in bytes for new session snapshots |
+| `maxBodyChars` | 2000–16000 | 2000 | maximum body length for saves, merges and consolidation, in UTF-16 code units |
 | `minImportance` | 0–10 | 4 | consolidation value gate (0 = off) |
 | `staleAfterDays` | 0–3650 | 0 | soft-hide zero-read memories (0 = off) |
 | `autoSummarize` | on/off | false | consolidate durable facts on session end |

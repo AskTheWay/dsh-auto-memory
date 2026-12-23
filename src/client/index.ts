@@ -84,6 +84,7 @@ export interface MemoryFace {
   }) => Promise<Response>
   /** 0.9.0 注入审计统计(注入榜/时间线/汇总会话数)。 */
   auditStats: (cwd?: string, signal?: AbortSignal) => Promise<AuditStats>
+  extractNow: (sessionId: string) => Promise<Response>
   /** 1.0.0 记忆体检:待验证/僵尸/矛盾/已过期四榜(只读报告;行动在记忆卡片上)。 */
   healthReport: () => Promise<HealthReport>
   /** 1.10.0 dreaming 建议清单:读提案(库变化自动过期) + 应用提案(逐条,用户确认)。 */
@@ -201,6 +202,9 @@ function memoryFace(ctx: ClientContext): MemoryFace {
       if (!response.ok) throw new Error(`config.get HTTP ${String(response.status)}`)
       return (await response.json()) as ReturnType<MemoryFace['configGet']>
     },
+    extractNow: sessionId => fetch(`${BASE}/consolidation.run`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }),
+    }),
     configSet: payload => fetch(`${BASE}/config.set`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

@@ -16,6 +16,7 @@ import { registerMemoryApi } from '../src/memory-api.ts'
 import { appendAudit } from '../src/audit.ts'
 import { libraryFingerprint, PROPOSALS_FILENAME, type ProposalsFile } from '../src/dream.ts'
 import { SessionMemoryModes } from '../src/session-memory.ts'
+import type { ConsolidationHandle } from '../src/consolidate.ts'
 
 const BASE = '/api/auto-memory'
 const CWD = 'D:\\api-proj'
@@ -46,7 +47,8 @@ let store: MemoryStore
 let routes: Map<string, RegisteredRoute['fetch']>
 
 function mount(homeDir: string, staleAfterDays = 0,
-  live: ReadonlyMap<string, { header: { cwd?: string } }> = new Map(), modes?: SessionMemoryModes): void {
+  live: ReadonlyMap<string, { header: { cwd?: string } }> = new Map(), modes?: SessionMemoryModes,
+  consolidation?: ConsolidationHandle): void {
   routes = new Map()
   const connection = {
     fetch: {
@@ -54,8 +56,8 @@ function mount(homeDir: string, staleAfterDays = 0,
     },
   }
   // 只需 connection 服务的假 Context:registerMemoryApi 只调用 ctx.get('connection')
-  const ctx = { get: (name: string) => name === 'connection' ? connection : name === 'sessions' ? live : undefined } as unknown as Context
-  registerMemoryApi(ctx, store, join(base, 'memory-root'), { maxBytes: 4096, homeDir, staleAfterDays }, { maxBytes: 4096 }, modes)
+  const ctx = { get: (name: string) => name === 'connection' ? connection : name === 'sessions' || name === 'agents' ? live : undefined } as unknown as Context
+  registerMemoryApi(ctx, store, join(base, 'memory-root'), { maxBytes: 4096, homeDir, staleAfterDays }, { maxBytes: 4096 }, modes, undefined, consolidation)
 }
 
 async function seedClaude(): Promise<void> {
@@ -117,6 +119,39 @@ it.each(['x', '汉', '🙂'])('面板保存保留正文尾部，拒绝覆盖超�
   expect(rejection.status).toBe(413)
   expect(await rejection.json()).toMatchObject({ code: 'memory-body-too-long', length: 2001, limit: 2000 })
   expect(await store.read(payload.name, 'project', CWD)).toMatchObject({ body: content })
+})
+
+it('正文上限设置实时生效且独立于注入预算', async () => {
+  mount(home)
+  const body = '记'.repeat(4496) + 'TAIL'
+  const entry = { name: 'digest', type: 'project', scope: 'project', cwd: CWD, description: 'Digest', body }
+  expect((await post('memory.write', entry)).status).toBe(413)
+  expect((await post('config.set', { maxBodyChars: 4500 })).status).toBe(200)
+  expect((await post('memory.write', entry)).status).toBe(200)
+  const config = await routes.get(`${BASE}/config.get`)!(new Request(`http://local${BASE}/config.get`))
+  expect(await config.json()).toMatchObject({ effective: { maxBodyChars: 4500, maxBytes: 4096 } })
+  expect((await post('config.set', { maxBodyChars: 16001 })).status).toBe(400)
+  const oversized = await post('memory.write', { ...entry, body: body + '!' })
+  expect(oversized.status).toBe(413)
+  expect(await oversized.json()).toMatchObject({ length: 4501, limit: 4500 })
+  expect((await post('config.set', { maxBodyChars: null })).status).toBe(200)
+  expect((await post('memory.write', entry)).status).toBe(413)
+  expect(await store.read(entry.name, 'project', CWD)).toMatchObject({ body })
+})
+
+it('手动提炼 API 只使用指定的活动会话，回传该次提炼的结果', async () => {
+  const session = { id: 'live', header: { cwd: CWD } }
+  mount(home, 0, new Map([['live', session]]), undefined, {
+    extractNow: async agent => {
+      expect(agent).toBe(session)
+      return { run: { kind: 'consolidation', ts: 1, sessionId: 'live', cwd: CWD, outcome: 'completed', candidates: 1, written: 1, trigger: 'manual' } }
+    },
+  } as ConsolidationHandle)
+  expect((await post('consolidation.run', { sessionId: 3 })).status).toBe(400)
+  expect((await post('consolidation.run', { sessionId: 'unknown' })).status).toBe(404)
+  const response = await post('consolidation.run', { sessionId: 'live' })
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ run: { sessionId: 'live', trigger: 'manual', written: 1 } })
 })
 
 it('合并正文超长时，不覆盖保留条目，也不将其他条目标为已替换', async () => {
@@ -207,14 +242,15 @@ it('按工作区返回注入历史及该工作区最近的固化结果', async (
   await appendAudit(memoryRoot, { ts: 1, sessionId: 'a', cwd: CWD, injected: ['shared'], truncated: [], bytes: 100,
     projectSlug: projectKey(CWD), items: [{ scope: 'project', name: 'shared', included: true }], frozen: true, budget: 16_384 })
   await appendAudit(memoryRoot, { ts: 2, sessionId: 'b', cwd: '/other', injected: ['shared'], truncated: [], bytes: 90 })
-  await appendAudit(memoryRoot, { kind: 'consolidation', ts: 3, cwd: CWD, sessionId: 'a', outcome: 'completed', candidates: 3, written: 1 })
+  const filters = { minImportance: 7, belowImportance: 2, chitchat: 0, invalid: 0 }
+  await appendAudit(memoryRoot, { kind: 'consolidation', ts: 3, cwd: CWD, sessionId: 'a', outcome: 'completed', candidates: 3, written: 1, filters })
   await appendAudit(memoryRoot, { kind: 'consolidation', ts: 4, cwd: '/other', sessionId: 'b', outcome: 'truncated', candidates: 0, written: 0 })
   const response = await routes.get(`${BASE}/audit.stats`)!(new Request(`http://local${BASE}/audit.stats?${new URLSearchParams({ cwd: CWD })}`))
   expect(await response.json()).toMatchObject({
     injections: 1, projectSlug: projectKey(CWD), workspaces: [CWD, '/other'].sort(),
     scopedMemories: [{ name: 'shared', scope: 'project', slug: projectKey(CWD), injectedCount: 1, truncatedCount: 0 }],
     timeline: [{ sessionId: 'a', budget: 16_384, frozen: true }],
-    consolidation: { sessionId: 'a', outcome: 'completed', candidates: 3, written: 1 },
+    consolidation: { sessionId: 'a', outcome: 'completed', candidates: 3, written: 1, filters },
   })
 })
 

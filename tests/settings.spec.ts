@@ -9,6 +9,7 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { loadSettings, saveSettings, applySettings, SETTABLE_FIELDS } from '../src/settings.ts'
+import { registerMemoryApi } from '../src/memory-api.ts'
 
 let base: string
 
@@ -56,7 +57,6 @@ describe('settings 纯函数层', () => {
 
 describe('config 路由(memory-api 挂载)', () => {
   it('get/set 往返:set 后 get 返回新生效值 + override 来源;live 对象被原地更新;越权键 400', async () => {
-    const { registerMemoryApi } = await import('../src/memory-api.ts')
     const routes = new Map<string, (request: Request) => Promise<Response>>()
     const fakeCtx = {
       get: (name: string) => name === 'connection' ? { fetch: { register: ({ path, fetch }: { path: string, fetch: (r: Request) => Promise<Response> }) => { routes.set(path, fetch) } } } : undefined,
@@ -96,6 +96,14 @@ describe('config 路由(memory-api 挂载)', () => {
     }))
     expect(bad2.status).toBe(400) // 非对象拒绝
 
+    const invalid = await routes.get('/api/auto-memory/config.set')!(new Request('http://x/config.set', {
+      method: 'POST', body: JSON.stringify({ maxBytes: 8192, minImportance: 11, autoSummarize: 'yes' }),
+    }))
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toEqual({ code: 'invalid-settings-values', fields: ['minImportance', 'autoSummarize'] })
+    expect(await loadSettings(root)).toEqual({ maxBytes: 16384, minImportance: 1 })
+    expect(live).toMatchObject({ maxBytes: 16384, minImportance: 1, autoSummarize: false })
+
     // 单字段重置(审查 minor 修复):null 删覆盖,live 回 profile 默认,其余覆盖保留
     const reset = await routes.get('/api/auto-memory/config.set')!(new Request('http://x/config.set', {
       method: 'POST', body: JSON.stringify({ maxBytes: null }),
@@ -118,5 +126,25 @@ describe('config 路由(memory-api 挂载)', () => {
     expect(live.staleAfterDays).toBe(42)
     expect(live.minImportance).toBe(4) // 磁盘已无此覆盖 → 回 profile 默认
     expect(body4.overrides).toEqual({ staleAfterDays: 42 })
+  })
+
+  it('设置目录不可写时返回储存错误，不泄露路径或更新生效配置', async () => {
+    const root = join(base, 'not-a-directory')
+    await fsp.writeFile(root, 'retain this file', 'utf8')
+    const routes = new Map<string, (request: Request) => Promise<Response>>()
+    const ctx = {
+      get: (name: string) => name === 'connection' ? { fetch: { register: ({ path, fetch }: {
+        path: string; fetch: (request: Request) => Promise<Response>
+      }) => routes.set(path, fetch) } } : undefined,
+    }
+    const live = { maxBytes: 4096, minImportance: 4 }
+    registerMemoryApi(ctx as never, null as never, root, live, { ...live })
+    const response = await routes.get('/api/auto-memory/config.set')!(new Request('http://x/config.set', {
+      method: 'POST', body: JSON.stringify({ minImportance: 2 }),
+    }))
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ code: 'settings-storage-failed' })
+    expect(live.minImportance).toBe(4)
+    expect(await fsp.readFile(root, 'utf8')).toBe('retain this file')
   })
 })

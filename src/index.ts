@@ -25,6 +25,7 @@ import { registerDreaming } from './dream.ts'
 import { registerMemoryApi } from './memory-api.ts'
 import { loadSettings, applySettings, SETTABLE_FIELDS } from './settings.ts'
 import { DEFAULT_MAX_BYTES } from './budget.ts'
+import { DEFAULT_MEMORY_BODY_LENGTH, MEMORY_BODY_LENGTH_SETTING } from './body-limit.ts'
 
 export const name = 'dsh-auto-memory'
 export const inject = ['tools', 'systemPrompt']
@@ -33,6 +34,7 @@ export const inject = ['tools', 'systemPrompt']
 export interface Config {
   /** 注入索引段(含写入指导)的字节预算。 */
   maxBytes: number
+  maxBodyChars?: number
   /** 记忆根目录;缺省 $DSH_HOME/memory(跟随 $DSH_HOME > ~/.dsh)。 */
   memoryDir?: string
   /** 是否启用用户级作用域(_user 目录注入所有会话)。 */
@@ -51,6 +53,7 @@ export interface Config {
 
 export const Config: z<Config> = z.object({
   maxBytes: z.number().default(DEFAULT_MAX_BYTES),
+  maxBodyChars: z.number().min(MEMORY_BODY_LENGTH_SETTING.min).max(MEMORY_BODY_LENGTH_SETTING.max).step(1).default(DEFAULT_MEMORY_BODY_LENGTH),
   memoryDir: z.string(),
   enableUserScope: z.boolean().default(true),
   autoSummarize: z.boolean().default(false),
@@ -94,7 +97,7 @@ export function apply(ctx: Context, config: Config): void {
   // 回调使用框架给的 fiber ctx 注册,依赖消失时路由 effect 随作用域自动回收。
   // 1.4.0:传 live 对象——预算/淘汰参数在设置变更后立即反映到面板
   ctx.inject(['connection'], fiberCtx => {
-    registerMemoryApi(fiberCtx, store, rootDir, live as unknown as Parameters<typeof registerMemoryApi>[3], profileDefaults as unknown as Record<string, unknown>, modes, worktrees)
+    registerMemoryApi(fiberCtx, store, rootDir, live as unknown as Parameters<typeof registerMemoryApi>[3], profileDefaults as unknown as Record<string, unknown>, modes, worktrees, consolidation)
   })
 
   // P1:软淘汰/有效期的会话启动评估:两者都是索引重建时的惰性评估,

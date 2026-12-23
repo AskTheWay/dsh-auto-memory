@@ -134,6 +134,7 @@ export interface AuditStats {
   workspaces?: string[]
   consolidation?: ConsolidationRun | null
   consolidationEnabled?: boolean
+  manualConsolidation?: boolean
 }
 
 export const memoryTypes = {

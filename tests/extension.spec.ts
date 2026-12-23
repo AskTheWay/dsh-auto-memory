@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { evaluationBudget } from '../evals/budget.ts'
 import { appendAudit, readAuditLog } from '../src/audit.ts'
@@ -56,76 +57,196 @@ it('已启用固化的会话无模型路由时，记录原因和写入数', asyn
   }
 })
 
-it.each(['finishes', 'stalls', 'ignores'] as const)('退出时排空已开始的固化(%s)，超时才中止', async behavior => {
-  const root = await fs.mkdtemp(join(tmpdir(), 'dsh-memory-shutdown-'))
+it('区分未执行、模型无候选、候选被门槛过滤及模型调用失败', async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'dsh-consolidation-diagnostics-'))
   const cwd = join(root, 'workspace')
   const store = new MemoryStore(join(root, 'memory'))
-  const entered = Promise.withResolvers<AbortSignal>()
-  const finish = Promise.withResolvers<void>()
-  const handlers = new Map<string, (...args: unknown[]) => void>()
-  const fact = '发布检查固定使用 30 秒超时。'
-  let teardown: (() => Promise<void>) | undefined
-  vi.stubEnv('DSH_HOME', root)
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     await fs.mkdir(cwd)
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    let output = '[]'
+    let calls = 0
     const ctx = {
       on: (name: string, cb: (...args: unknown[]) => void) => { handlers.set(name, cb) },
-      effect: (setup: () => Generator<() => Promise<void>>) => { teardown = setup().next().value },
-      logger: { info() {}, warn() {} },
+      effect() {},
+      logger: { warn() {}, info() {} },
       get: () => ({
-        async *stream({ signal }: { signal: AbortSignal }) {
-          entered.resolve(signal)
-          if (behavior === 'ignores') {
-            // 无视 abort 的流:中止后仍继续直到迟到的响应
-            await finish.promise
-          } else if (!signal.aborted) {
-            await Promise.race([finish.promise, new Promise<void>(resolve => {
-              signal.addEventListener('abort', () => resolve(), { once: true })
-            })])
-            if (signal.aborted) { yield { type: 'finish', reason: { kind: 'aborted' } }; return }
-          }
-          const text = JSON.stringify([{ name: 'publish-timeout', type: 'project',
-            description: '发布检查超时', body: fact, evidence: fact }])
-          yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        async *stream() {
+          calls += 1
+          if (output === 'error') throw new Error('provider failure with private detail')
+          yield { type: 'block-end', index: 0, block: { type: 'text', text: output } }
           yield { type: 'finish', reason: { kind: 'stop' } }
         },
       }),
     } as unknown as Context
-    const handle = registerConsolidation(ctx, store, Config({ autoSummarize: true, minImportance: 0 } as Config),
-      run => appendAudit(root, run))
+    const config = Config({ autoSummarize: true, minImportance: 7 } as Config)
+    const handle = registerConsolidation(ctx, store, config, run => appendAudit(root, run))
+    const send = (id: string) => {
+      const session = { id, header: { cwd } }
+      handlers.get('session/event')!(session, { type: 'user/message', data: {
+        source: { kind: 'user' }, content: [{ type: 'text', text: 'This is the private transcript for the local test.' }],
+      } })
+      return session
+    }
+    const end = async (session: ReturnType<typeof send>) => {
+      handlers.get('agent/disposed')!({ agent: { session, options: { provider: 'mock', model: 'mock' } } })
+      await handle.flush()
+    }
+    const open = send('still-open')
+    expect(calls).toBe(0)
+    expect((await readAuditLog(root)).consolidation).toEqual([])
+    await end(open)
+
+    output = JSON.stringify([
+      { name: 'low-score', description: 'Deployment decision', type: 'project', body: 'Run deployment checks overnight.', importance: 3 },
+      { name: 'casual', description: 'Casual reply', type: 'project', body: 'thanks', importance: 9 },
+      { name: 'invalid', description: '', body: 'Cannot store without a summary.' },
+      { name: 'oversized', description: 'Long text', body: 'x'.repeat(2001) },
+    ])
+    await end(send('all-filtered'))
+    config.minImportance = 2
+    output = 'error'
+    await end(send('provider-error'))
+    expect(calls).toBe(3)
+    expect((await readAuditLog(root)).consolidation).toMatchObject([
+      { sessionId: 'still-open', outcome: 'completed', candidates: 0, written: 0 },
+      { sessionId: 'all-filtered', outcome: 'completed', candidates: 4, written: 0, oversized: 1,
+        filters: { minImportance: 7, belowImportance: 1, chitchat: 1, invalid: 1 } },
+      { sessionId: 'provider-error', outcome: 'model-failed', candidates: 0, written: 0 },
+    ])
+    expect(await store.list('project', cwd)).toEqual([])
+    const log = await fs.readFile(join(root, 'audit.jsonl'), 'utf8')
+    expect(log).not.toContain('private transcript')
+    expect(log).not.toContain('private detail')
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+it('手动提炼可在打开的会话中写入，重试和退出不会重复处理同一批消息', async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'dsh-extract-now-'))
+  const cwd = join(root, 'workspace')
+  const store = new MemoryStore(join(root, 'memory'))
+  const entered = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<void>()
+  try {
+    await fs.mkdir(cwd)
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const fact = 'Release checks use a dedicated test profile.'
+    let calls = 0
+    let mode: SessionMemoryMode = 'default'
+    const ctx = {
+      on: (name: string, cb: (...args: unknown[]) => void) => { handlers.set(name, cb) },
+      effect() {},
+      logger: { info() {}, warn() {} },
+      get: () => ({
+        async *stream() {
+          calls += 1
+          entered.resolve()
+          await reply.promise
+          yield { type: 'block-end', index: 0, block: { type: 'text', text: JSON.stringify([
+            { name: 'release-test-profile', description: 'Release test profile', type: 'project', body: fact, evidence: fact },
+          ]) } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        },
+      }),
+    } as unknown as Context
+    const opts = Config({ autoSummarize: false, minImportance: 0 } as Config)
+    const handle = registerConsolidation(ctx, store, opts, run => appendAudit(root, run), () => mode)
     const session = { id: 'desktop', header: { cwd } }
+    const agent = { session, status: 'idle', options: { provider: 'mock', model: 'mock' },
+      runMaintenance: <Result,>(task: (signal: AbortSignal) => Promise<Result>) => task(new AbortController().signal),
+    } as unknown as Agent
+    mode = 'off'
+    expect(await handle.extractNow(agent)).toEqual({ code: 'session-blocked' })
+    expect(calls).toBe(0)
+    mode = 'default'
+    expect(await handle.extractNow(agent)).toEqual({ code: 'no-transcript' })
+    handlers.get('session/event')!(session, { type: 'user/message', data: {
+      source: { kind: 'user' }, content: [{ type: 'text', text: fact }],
+    } })
+    const extraction = handle.extractNow(agent)
+    await entered.promise
+    expect(await handle.extractNow(agent)).toEqual({ code: 'busy' })
+    reply.resolve()
+    expect(await extraction).toMatchObject({ run: { trigger: 'manual', written: 1, outcome: 'completed' } })
+    expect(await handle.extractNow(agent)).toEqual({ code: 'already-processed' })
+    opts.autoSummarize = true
+    handlers.get('agent/disposed')!({ agent })
+    await handle.flush()
+    expect(calls).toBe(1)
+    expect(await store.read('release-test-profile', 'project', cwd)).toMatchObject({ body: fact, evidence: { quote: fact } })
+    expect((await readAuditLog(root)).consolidation).toMatchObject([{ sessionId: 'desktop', trigger: 'manual', written: 1 }])
+  } finally {
+    reply.resolve()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each(['finishes', 'honors abort', 'ignores abort'])('退出时提炼在时限内收尾，迟到输出不会落盘 (%s)', async behavior => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'dsh-consolidation-deadline-'))
+  const cwd = join(root, 'workspace')
+  const store = new MemoryStore(join(root, 'memory'))
+  const entered = Promise.withResolvers<AbortSignal>()
+  const reply = Promise.withResolvers<void>()
+  const generatorClosed = Promise.withResolvers<void>()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await fs.mkdir(cwd)
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    let teardown: (() => Promise<void>) | undefined
+    const fact = 'Release checks use a separate workspace.'
+    const ctx = {
+      on: (name: string, cb: (...args: unknown[]) => void) => { handlers.set(name, cb) },
+      effect: (setup: () => Generator<() => Promise<void>>) => { teardown = setup().next().value ?? undefined },
+      logger: { info() {}, warn() {} },
+      get: () => ({
+        async *stream({ signal }: { signal: AbortSignal }) {
+          entered.resolve(signal)
+          try {
+            if (behavior === 'honors abort') {
+              await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+              yield { type: 'finish', reason: { kind: 'aborted' } }
+              return
+            }
+            await reply.promise
+            yield { type: 'block-end', index: 0, block: { type: 'text', text: JSON.stringify([
+              { name: 'release-test', description: 'Release workspace', type: 'project', body: fact },
+            ]) } }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          } finally {
+            generatorClosed.resolve()
+          }
+        },
+      }),
+    } as unknown as Context
+    const handle = registerConsolidation(ctx, store, Config({ autoSummarize: true, minImportance: 0 } as Config), run => appendAudit(root, run))
+    const session = { id: 'deadline', header: { cwd } }
     handlers.get('session/event')!(session, { type: 'user/message', data: {
       source: { kind: 'user' }, content: [{ type: 'text', text: fact }],
     } })
     handlers.get('agent/disposed')!({ agent: { session, options: { provider: 'mock', model: 'mock' } } })
-    const drained = teardown!()
-    let drainedResolved = false
-    void drained.then(() => { drainedResolved = true })
     const signal = await entered.promise
-    const abortedBeforeDeadline = signal.aborted
-    if (behavior === 'finishes') finish.resolve()
-    else {
-      await vi.advanceTimersByTimeAsync(10_000)
-      if (behavior === 'ignores') {
-        // 期限到后 teardown 必须已经返回,而不是继续等无视 abort 的流
-        expect(drainedResolved).toBe(true)
-        // 迟到的响应不能让已封口的任务落盘
-        finish.resolve()
-      }
+    const drained = teardown!()
+    expect(signal.aborted).toBe(false)
+    if (behavior === 'finishes') {
+      reply.resolve()
+    } else {
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(signal.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
     }
     await drained
-    // teardown 到点即返回,在途任务(含审计记录)由 flush 等落地
+    expect(signal.aborted).toBe(true)
     await handle.flush()
-    expect(abortedBeforeDeadline).toBe(false)
+    reply.resolve()
+    await generatorClosed.promise
     const saved = behavior === 'finishes'
-    expect((await readAuditLog(root)).consolidation).toEqual([
-      expect.objectContaining({ outcome: saved ? 'completed' : 'aborted', written: saved ? 1 : 0 }),
-    ])
-    expect((await store.list('project', cwd)).map(record => record.name)).toEqual(saved ? ['publish-timeout'] : [])
+    expect((await readAuditLog(root)).consolidation).toMatchObject([{ outcome: saved ? 'completed' : 'aborted', written: saved ? 1 : 0 }])
+    expect((await store.list('project', cwd)).map(record => record.name)).toEqual(saved ? ['release-test'] : [])
   } finally {
+    reply.resolve()
     vi.useRealTimers()
-    vi.unstubAllEnvs()
     await fs.rm(root, { recursive: true, force: true })
   }
 })

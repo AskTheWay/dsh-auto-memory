@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MemoryFace } from './index.ts'
 import { ClaudeImport } from './ClaudeImport.tsx'
-import { MemoryActivity } from './MemoryActivity.tsx'
+import { ConsolidationDetails, MemoryActivity } from './MemoryActivity.tsx'
+import type { ConsolidationRun } from '../audit.ts'
 import { MemoryLibrary } from './MemoryLibrary.tsx'
 import { MemoryMaintenance } from './MemoryMaintenance.tsx'
 import { MemorySettings } from './MemorySettings.tsx'
@@ -33,7 +34,7 @@ interface LibraryData {
 
 export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktreeReference, setWorktreeReference,
   getSessionMemoryMode, setSessionMemoryMode, search, read, write, del, currentCwd, importScan, importApply, auditStats, healthReport,
-  exportAgents, configGet, configSet, dreamProposals, dreamApply }: MemoryPageProps): ReactNode {
+  exportAgents, configGet, configSet, dreamProposals, dreamApply, extractNow }: MemoryPageProps): ReactNode {
   const [data, setData] = useState<LibraryData | null>(null)
   const [stats, setStats] = useState<AuditStats | null>(null)
   const [health, setHealth] = useState<HealthReport | null>(null)
@@ -87,14 +88,22 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
     setNotice(null)
     try {
       const response = await request()
-      if (response.status === 413) {
-        const detail = await response.json() as { code?: string; length?: number; limit?: number } | null
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null) as { code?: string; fields?: unknown; length?: number; limit?: number } | null
         if (detail?.code === 'memory-body-too-long' && typeof detail.length === 'number' && typeof detail.limit === 'number') {
           setNotice({ text: t('bodyTooLong', { length: String(detail.length), limit: String(detail.limit) }), error: true })
           return false
         }
+        if (detail?.code === 'invalid-settings-values' && Array.isArray(detail.fields) && detail.fields.every(field => typeof field === 'string')) {
+          setNotice({ text: t('setInvalidValues', { fields: detail.fields.join(', ') }), error: true })
+          return false
+        }
+        if (detail?.code === 'settings-busy' || detail?.code === 'settings-storage-failed') {
+          setNotice({ text: t(detail.code === 'settings-busy' ? 'setBusy' : 'setStorageFailed'), error: true })
+          return false
+        }
+        throw new Error(String(response.status))
       }
-      if (!response.ok) throw new Error(String(response.status))
       await load()
       return true
     } catch {
@@ -216,6 +225,8 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
       </section>
 
       <section className="dam-pane" id="dam-pane-activity" aria-labelledby="dam-tab-activity" role="tabpanel" hidden={tab !== 'activity'}>
+        {stats?.manualConsolidation && <ManualExtraction t={t} sessions={tab === 'activity' ? referenceSessions() : []}
+          extractNow={extractNow} refresh={load} />}
         {stats === null ? <p className="dam-note" role="status">{t(refreshing ? 'loading' : 'actionUnavailable')}</p>
           : <MemoryActivity t={t} stats={stats} groups={data?.groups ?? []} budget={data?.budget ?? 0} active={tab === 'activity'}
             loadWorkspace={auditStats} onLocate={locate} canLocate={target => find(target) !== null} />}
@@ -235,6 +246,65 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
       {importOpen && <ClaudeImport t={t} scan={importScan} apply={importApply} reload={load} onClose={() => { setImportOpen(false) }} />}
     </div>
   </div>
+}
+
+const extractionErrors = {
+  'session-blocked': 'extractBlocked', unsupported: 'extractUnsupported', busy: 'extractBusy',
+  'no-transcript': 'extractNoTranscript', 'already-processed': 'extractAlreadyProcessed', 'session-not-live': 'extractNotLive',
+} as const satisfies Record<string, Parameters<Translate>[0]>
+
+function ManualExtraction({ t, sessions, extractNow, refresh }: {
+  t: Translate
+  sessions: ReturnType<MemoryFace['referenceSessions']>
+  extractNow: MemoryFace['extractNow']
+  refresh: () => Promise<void>
+}): ReactNode {
+  const [selected, setSelected] = useState('')
+  const [result, setResult] = useState<{ run: ConsolidationRun } | { error: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const running = useRef(false)
+  const sessionId = sessions.some(session => session.id === selected) ? selected : ''
+  const run = async (): Promise<void> => {
+    if (!sessionId || running.current) return
+    running.current = true
+    setBusy(true)
+    setResult(null)
+    try {
+      const response = await extractNow(sessionId)
+      const payload = await response.json() as { code?: unknown; run?: ConsolidationRun }
+      if (response.ok && payload.run !== undefined) {
+        setResult({ run: payload.run })
+        await refresh()
+      } else {
+        const code = payload.code
+        const key = typeof code === 'string' && Object.hasOwn(extractionErrors, code)
+          ? extractionErrors[code as keyof typeof extractionErrors] : 'auditRunFailed'
+        setResult({ error: t(key) })
+      }
+    } catch {
+      setResult({ error: t('auditRunFailed') })
+    } finally {
+      running.current = false
+      setBusy(false)
+    }
+  }
+  return <section className="dam-surface">
+    <header className="dam-section-head"><h2>{t('extractManual')}</h2></header>
+    <p className="dam-note">{t('extractHint')}</p>
+    <div className="dam-actions">
+      <label htmlFor="dam-extract-session">{t('auditSession')}</label>
+      <select id="dam-extract-session" className="dam-select" value={sessionId} disabled={busy}
+        onChange={event => { setSelected(event.target.value); setResult(null) }}>
+        <option value="">{t('extractSelect')}</option>
+        {sessions.map(session => <option key={session.id} value={session.id}>{session.title || session.id} · {session.cwd}</option>)}
+      </select>
+      <button className="dam-btn dam-btn-primary" type="button" disabled={!sessionId || busy} onClick={() => { void run() }}>
+        {t(busy ? 'extractRunning' : 'extractManual')}
+      </button>
+    </div>
+    {result && ('run' in result ? <div role="status"><ConsolidationDetails run={result.run} enabled t={t} /></div>
+      : <p className="dam-note" role="alert">{result.error}</p>)}
+  </section>
 }
 
 function IndexBudget({ t, data }: { t: Translate; data: LibraryData }): ReactNode {

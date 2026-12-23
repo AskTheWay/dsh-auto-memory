@@ -84,6 +84,7 @@ describe('sanitizeCandidate', () => {
     expect(out?.description.length).toBe(160)
     expect(out?.body).toBe(body)
     expect(sanitizeCandidate({ ...input, body: body + '尾' }, true)).toBeNull()
+    expect(sanitizeCandidate({ ...input, body: body + '尾' }, true, { maxBodyChars: 2001 })?.body).toBe(body + '尾')
   })
   it('importance:1-10 整数 clamp;非法值丢弃字段回退类型缺省', () => {
     expect(sanitizeCandidate({ name: 'a', description: 'd', body: 'b', importance: 9 }, true)?.importance).toBe(9)

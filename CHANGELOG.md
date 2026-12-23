@@ -8,6 +8,23 @@ page (generated from this file at publish time).
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-23
+
+### Added
+
+- Make the memory body limit configurable without changing the injection budget (#32).
+- Add “Extract now” for open, idle sessions without requiring automatic consolidation (#24).
+
+### Fixed
+
+- Explain why automatic consolidation did not save a memory and show the threshold used for the recorded session. Settings saves reject invalid values and report storage failures instead of silently dropping values (#21).
+- Use the host primary button foreground and fill together for readable labels across themes (#30).
+- Give in-flight consolidation a two-second shutdown grace period and ignore late output after cancellation (#31).
+
+### Documentation
+
+- Describe how to use Memory alongside Research Graph, and what the reported coexistence test covered (#25).
+
 ## [1.13.1] - 2026-12-22
 
 ### Fixed

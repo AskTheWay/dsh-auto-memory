@@ -25,12 +25,13 @@ import { normalizeName } from './store.ts'
 import { descriptionSimilarity } from './matching.ts'
 import { proseLinkNames } from './links.ts'
 import { memoryBodyLengthError } from './body-limit.ts'
+import type { ConsolidationHandle, ManualConsolidationError } from './consolidate.ts'
 import { LIBRARY_QUERY_LIMIT, searchLibrary } from './recall.ts'
 import { isMemoryTimestamp } from './memory-history.ts'
 import { scanClaudeMemory, annotateClaudeImport, runClaudeImport, revokeClaudeImports } from './import-claude.ts'
 import type { ImportTarget } from './import-claude.ts'
 import { readAuditLog, aggregateAudit, readSearchExposure } from './audit.ts'
-import { loadSettings, applySettings, SETTABLE_FIELDS } from './settings.ts'
+import { loadSettings, applySettings, invalidSettingsFields, SETTABLE_FIELDS } from './settings.ts'
 import type { SettableField, SettingsOverrides } from './settings.ts'
 import { renderAgentsExport, trustedForExport } from './export-agents.ts'
 import { loadProposals, libraryFingerprint, PROPOSALS_FILENAME } from './dream.ts'
@@ -336,6 +337,7 @@ export function registerMemoryApi(
   profileDefaults: Record<string, unknown>,
   sessionModes?: SessionMemoryModes,
   worktrees?: WorktreeReferences,
+  consolidation?: ConsolidationHandle,
 ): void {
   const connection = ctx.get('connection')
   if (connection === undefined) return // 非 web 组合:面板不存在,不注册
@@ -374,23 +376,27 @@ export function registerMemoryApi(
   connection.fetch.register({
     path: `${BASE}/config.set`, methods: ['POST'], requestBody: 'buffered',
     fetch: async (request) => {
+      let input: unknown
+      try { input = await request.json() } catch { return json({ error: 'invalid JSON' }, 400) }
+      if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+        return json({ error: 'body must be an object' }, 400)
+      }
+      const patch = input as Record<string, unknown>
+      const unknown = Object.keys(patch).filter(key => !Object.hasOwn(SETTABLE_FIELDS, key))
+      if (unknown.length > 0) return json({ error: `unknown fields: ${unknown.join(', ')}` }, 400)
+      const invalid = invalidSettingsFields(patch)
+      if (invalid.length > 0) return json({ code: 'invalid-settings-values', fields: invalid }, 400)
       try {
-        const patch = (await request.json()) as Record<string, unknown>
-        if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
-          return json({ error: 'body must be an object' }, 400)
-        }
-        // 越权字段(memoryDir / 未知键)直接 400——设置面只管白名单
-        const unknown = Object.keys(patch).filter(k => !Object.prototype.hasOwnProperty.call(SETTABLE_FIELDS, k))
-        if (unknown.length > 0) return json({ error: `unknown fields: ${unknown.join(', ')}` }, 400)
-        // 值为 null = 显式重置该字段(删覆盖,回 profile 默认);其余值
-        // 由 applySettings 白名单+范围校验
         const merged = await applySettings(rootDir, patch)
         // 原地应用到 live 配置:注入/固化/工具侧下一个请求即生效;
         // 重置字段 merged 里已无该键 → 回 profile 默认(profileDefaults)
         applyOverridesToLive(merged)
         return json({ ok: true, overrides: merged })
       } catch (error) {
-        return json({ error: String(error) }, 400)
+        if (error instanceof Error && error.message.includes('timed out waiting for the writer lock')) {
+          return json({ code: 'settings-busy' }, 409)
+        }
+        return json({ code: 'settings-storage-failed' }, 500)
       }
     },
   })
@@ -592,7 +598,7 @@ export function registerMemoryApi(
           return json({ error: 'invalid predecessor' }, 400)
         }
         const content = typeof body.body === 'string' ? body.body : ''
-        const bodyError = memoryBodyLengthError(content)
+        const bodyError = memoryBodyLengthError(content, config.maxBodyChars)
         if (bodyError !== undefined) return json(bodyError, 413)
         await store.write({
           name,
@@ -682,6 +688,28 @@ export function registerMemoryApi(
   })
 
   connection.fetch.register({
+    path: `${BASE}/consolidation.run`, methods: ['POST'], requestBody: 'buffered',
+    fetch: async request => {
+      const input: unknown = await request.json().catch(() => null)
+      const id = input !== null && typeof input === 'object' && 'sessionId' in input ? input.sessionId : undefined
+      if (typeof id !== 'string' || id.length === 0 || id.length > 128) return json({ code: 'invalid-session' }, 400)
+      const agents = ctx.get('agents')
+      if (consolidation === undefined || agents === undefined) return json({ code: 'unsupported' }, 503)
+      const agent = agents.get(id as SessionId)
+      if (agent === undefined) return json({ code: 'session-not-live' }, 404)
+      const status = {
+        'session-blocked': 403, unsupported: 503, busy: 409, 'no-transcript': 409, 'already-processed': 409,
+      } satisfies Record<ManualConsolidationError, number>
+      try {
+        const result = await consolidation.extractNow(agent)
+        return json(result, 'code' in result ? status[result.code] : 200)
+      } catch {
+        return json({ code: 'failed' }, 500)
+      }
+    },
+  })
+
+  connection.fetch.register({
     path: `${BASE}/audit.stats`, methods: ['GET'], requestBody: 'buffered',
     fetch: async request => {
       const selected = new URL(request.url).searchParams.get('cwd')
@@ -694,6 +722,7 @@ export function registerMemoryApi(
         projectSlug: selected === null ? undefined : selected === 'unknown' ? null : projectKey(selected),
         consolidation: latestConsolidation,
         consolidationEnabled: config.autoSummarize === true,
+        manualConsolidation: consolidation !== undefined,
         searchShown: search.rows,
         workspaces: [...new Set([...search.workspaces, ...[...log.injections, ...log.consolidation].map(event => event.cwd || 'unknown')])].sort(),
       })
@@ -751,7 +780,7 @@ export function registerMemoryApi(
           // 合并正文 = 各 body 以分隔拼接;reads 取和;其余保留 keeper 的字段;
           // 被合并者转 superseded+supersededBy(谱系可追溯,恢复可用)
           const mergedBody = targets.map(t => `## ${t.name}\n${t.body}`).join('\n\n')
-          const bodyError = memoryBodyLengthError(mergedBody)
+          const bodyError = memoryBodyLengthError(mergedBody, config.maxBodyChars)
           if (bodyError !== undefined) return json(bodyError, 413)
           const mergedReads = targets.reduce((s, t) => s + (t.reads ?? 0), 0)
           const legacyReads = targets.reduce((s, t) => s + (t.legacyReads ?? 0), 0)
