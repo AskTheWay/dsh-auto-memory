@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { evaluationBudget } from '../evals/budget.ts'
 import { appendAudit, readAuditLog } from '../src/audit.ts'
 import { registerConsolidation } from '../src/consolidate.ts'
@@ -52,6 +52,80 @@ it('已启用固化的会话无模型路由时，记录原因和写入数', asyn
       cwd: '/workspace', sessionId: 'sample', outcome: 'no-route', candidates: 0, written: 0,
     })])
   } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each(['finishes', 'stalls', 'ignores'] as const)('退出时排空已开始的固化(%s)，超时才中止', async behavior => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'dsh-memory-shutdown-'))
+  const cwd = join(root, 'workspace')
+  const store = new MemoryStore(join(root, 'memory'))
+  const entered = Promise.withResolvers<AbortSignal>()
+  const finish = Promise.withResolvers<void>()
+  const handlers = new Map<string, (...args: unknown[]) => void>()
+  const fact = '发布检查固定使用 30 秒超时。'
+  let teardown: (() => Promise<void>) | undefined
+  vi.stubEnv('DSH_HOME', root)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await fs.mkdir(cwd)
+    const ctx = {
+      on: (name: string, cb: (...args: unknown[]) => void) => { handlers.set(name, cb) },
+      effect: (setup: () => Generator<() => Promise<void>>) => { teardown = setup().next().value },
+      logger: { info() {}, warn() {} },
+      get: () => ({
+        async *stream({ signal }: { signal: AbortSignal }) {
+          entered.resolve(signal)
+          if (behavior === 'ignores') {
+            // 无视 abort 的流:中止后仍继续直到迟到的响应
+            await finish.promise
+          } else if (!signal.aborted) {
+            await Promise.race([finish.promise, new Promise<void>(resolve => {
+              signal.addEventListener('abort', () => resolve(), { once: true })
+            })])
+            if (signal.aborted) { yield { type: 'finish', reason: { kind: 'aborted' } }; return }
+          }
+          const text = JSON.stringify([{ name: 'publish-timeout', type: 'project',
+            description: '发布检查超时', body: fact, evidence: fact }])
+          yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        },
+      }),
+    } as unknown as Context
+    const handle = registerConsolidation(ctx, store, Config({ autoSummarize: true, minImportance: 0 } as Config),
+      run => appendAudit(root, run))
+    const session = { id: 'desktop', header: { cwd } }
+    handlers.get('session/event')!(session, { type: 'user/message', data: {
+      source: { kind: 'user' }, content: [{ type: 'text', text: fact }],
+    } })
+    handlers.get('agent/disposed')!({ agent: { session, options: { provider: 'mock', model: 'mock' } } })
+    const drained = teardown!()
+    let drainedResolved = false
+    void drained.then(() => { drainedResolved = true })
+    const signal = await entered.promise
+    const abortedBeforeDeadline = signal.aborted
+    if (behavior === 'finishes') finish.resolve()
+    else {
+      await vi.advanceTimersByTimeAsync(10_000)
+      if (behavior === 'ignores') {
+        // 期限到后 teardown 必须已经返回,而不是继续等无视 abort 的流
+        expect(drainedResolved).toBe(true)
+        // 迟到的响应不能让已封口的任务落盘
+        finish.resolve()
+      }
+    }
+    await drained
+    // teardown 到点即返回,在途任务(含审计记录)由 flush 等落地
+    await handle.flush()
+    expect(abortedBeforeDeadline).toBe(false)
+    const saved = behavior === 'finishes'
+    expect((await readAuditLog(root)).consolidation).toEqual([
+      expect.objectContaining({ outcome: saved ? 'completed' : 'aborted', written: saved ? 1 : 0 }),
+    ])
+    expect((await store.list('project', cwd)).map(record => record.name)).toEqual(saved ? ['publish-timeout'] : [])
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
     await fs.rm(root, { recursive: true, force: true })
   }
 })
