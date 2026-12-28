@@ -1,12 +1,12 @@
 import type { PanelGroup } from './panel-model.tsx'
 
-/**
- * Pure helpers for the library sidebar. The top level is the project (workspace)
- * list: the current project first, then the user scope, then the rest by name.
- */
-export function orderProjects<T extends { group: PanelGroup }>(rows: readonly T[], name: (group: PanelGroup) => string): T[] {
-  return [...rows].sort((a, b) => Number(b.group.current === true) - Number(a.group.current === true)
-    || Number(b.group.scope === 'user') - Number(a.group.scope === 'user')
+/** Keep user memory pinned. Prefer the previously open project among workspace matches. */
+export function orderProjects<T extends { group: PanelGroup }>(
+  rows: readonly T[], name: (group: PanelGroup) => string, preferred: string | null = null,
+): T[] {
+  return [...rows].sort((a, b) => Number(b.group.scope === 'user') - Number(a.group.scope === 'user')
+    || Number(b.group.key === preferred) - Number(a.group.key === preferred)
+    || Number(b.group.current === true) - Number(a.group.current === true)
     || name(a.group).localeCompare(name(b.group)))
 }
 
@@ -25,12 +25,13 @@ export const INITIAL_EXPANDED_KEY: string | null = null
 export function visibleProject(
   keys: readonly string[], expanded: string | null, filter: string,
   override: { filter: string; key: string | null } | null,
+  preferred: string | null = null,
 ): string | null {
   if (!filter) return pruneExpanded(expanded, keys)
   if (override?.filter === filter) {
     if (override.key === null || keys.includes(override.key)) return override.key
   }
-  return keys[0] ?? null
+  return pruneExpanded(preferred, keys) ?? keys[0] ?? null
 }
 
 /** Drop an expansion whose project disappeared after a refresh or a filter change. */

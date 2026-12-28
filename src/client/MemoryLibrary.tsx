@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { MemoryFace } from './index.ts'
 import type { LibrarySearchHit } from '../recall.ts'
 import { buildMemoryHistory } from '../memory-history.ts'
@@ -48,6 +48,52 @@ interface LibraryProps {
   onRefresh: () => void
 }
 
+function LibraryFilters({ t, count, disabled, onClear, children }: {
+  t: Translate
+  count: number
+  disabled: boolean
+  onClear: () => void
+  children: ReactNode
+}): ReactNode {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  const container = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    if (disabled) { setOpen(false); return }
+    const outside = (event: Event): void => {
+      if (event.target instanceof Node && !container.current?.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('focusin', outside)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('focusin', outside)
+    }
+  }, [open, disabled])
+
+  return <div ref={container} className="dam-filter-menu" onKeyDown={event => {
+    if (!open || event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    setOpen(false)
+    trigger.current?.focus()
+  }}>
+    <button ref={trigger} type="button" className="dam-btn dam-filter-toggle" disabled={disabled}
+      aria-expanded={open} aria-controls={open ? id : undefined} data-active={count > 0 || undefined}
+      onClick={() => { setOpen(value => !value) }}>
+      <Icon name="filter" />{t('libraryFilters')}
+      {count > 0 && <span className="dam-action-count">{count}</span>}
+    </button>
+    {open && <div className="dam-filter-panel" id={id} role="group" aria-label={t('libraryFilters')}>
+      {children}
+      <button type="button" className="dam-text-action" disabled={!count} onClick={onClear}>{t('clearFilters')}</button>
+    </div>}
+  </div>
+}
+
 export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTimeEditing, active, busy, target, search, read, write, del, act, onImport, onEditing, onRefresh }: LibraryProps): ReactNode {
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState('all')
@@ -70,6 +116,14 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   // destructive action awaiting inline confirmation.
   const [expandedKey, setExpandedKey] = useState<string | null>(INITIAL_EXPANDED_KEY)
   const [filteredExpansion, setFilteredExpansion] = useState<{ filter: string; key: string | null } | null>(null)
+  const [searchProject, setSearchProject] = useState<string | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const recordsRef = useRef<HTMLUListElement>(null)
+  const beforeSearch = useRef<{
+    scope: string; kind: string; status: string; month: string
+    selection: string | null; expansion: typeof filteredExpansion; detail: boolean
+    listTop: number; recordsTop: number
+  } | null>(null)
   const [narrowLayout, setNarrowLayout] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
@@ -85,7 +139,8 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   const pendingRestore = useRef(false)
   const total = groups.reduce((n, g) => n + g.memories.length, 0)
   const needle = query.trim().toLowerCase()
-  const filtering = needle.length > 0 || scope !== 'all' || kind !== 'all' || status !== 'all' || month !== 'all'
+  const filterCount = [scope, kind, status].filter(value => value !== 'all').length
+  const filtering = needle.length > 0 || filterCount > 0 || month !== 'all'
   const filter = filtering ? JSON.stringify([needle, scope, kind, status, month]) : ''
   const searchUser = scope === 'all' || scope === 'user'
   const selectedWorkspace = groups.find(group => scope === `workspace:${group.key}`)
@@ -135,11 +190,17 @@ ${memory.name}`.toLowerCase().includes(needle)
         || (b.createdMs ?? 0) - (a.createdMs ?? 0) || a.name.localeCompare(b.name)),
   })).filter(row => row.memories.length > 0) : filtered, [filtered, month, timeline])
 
-  // Sidebar top level is the project list. Order: current project, user scope, rest by name.
-  const projectRows = useMemo(() => orderProjects(results, group => groupName(group, workspaceCwd, t)), [results, workspaceCwd, t])
-  const openProject = visibleProject(projectRows.map(row => row.group.key), expandedKey, filter, filteredExpansion)
+  const projectRows = useMemo(() => orderProjects(results, group => groupName(group, workspaceCwd, t), searchProject),
+    [results, workspaceCwd, t, searchProject])
+  const openProject = visibleProject(projectRows.map(row => row.group.key), expandedKey, filter, filteredExpansion, searchProject)
   useEffect(() => { setExpandedKey(prev => pruneExpanded(prev, groups.map(group => group.key))) }, [groups])
-  useEffect(() => { setFilteredExpansion(null) }, [filter])
+  // Keep temporary search navigation separate from the original list position.
+  useLayoutEffect(() => {
+    const previous = beforeSearch.current
+    if (listRef.current) listRef.current.scrollTop = needle ? 0 : previous?.listTop ?? 0
+    if (recordsRef.current) recordsRef.current.scrollTop = needle ? 0 : previous?.recordsTop ?? 0
+    if (!needle) beforeSearch.current = null
+  }, [needle])
 
   const matches = results.reduce((n, row) => n + row.memories.length, 0)
   const first = projectRows.find(row => row.group.key === openProject) ?? projectRows[0]
@@ -176,6 +237,9 @@ ${memory.name}`.toLowerCase().includes(needle)
   useEffect(() => {
     if (target === null || target === lastTarget.current || editing !== null) return
     lastTarget.current = target
+    beforeSearch.current = null
+    setFilteredExpansion(null)
+    setSearchProject(null)
     setQuery('')
     setScope('all')
     setKind('all')
@@ -300,14 +364,45 @@ ${memory.name}`.toLowerCase().includes(needle)
     setReturnFocus(true)
   }
 
-  const resetFilters = (): void => {
-    setQuery('')
-    setScope('all')
-    setKind('all')
-    setMonth('all')
-    setStatus('all')
+  const changeQuery = (value: string): void => {
+    setFilteredExpansion(null)
+    setQuery(value)
     setDeleteKey(null)
     setShowDetail(false)
+    if (!needle && value.trim()) {
+      setSearchProject(openProject)
+      beforeSearch.current = {
+        scope, kind, status, month, selection: activeKey, expansion: filteredExpansion, detail: showDetail,
+        listTop: listRef.current?.scrollTop ?? 0, recordsTop: recordsRef.current?.scrollTop ?? 0,
+      }
+    }
+    if (needle && !value.trim()) {
+      const previous = beforeSearch.current
+      setSearchProject(null)
+      if (previous && previous.scope === scope && previous.kind === kind && previous.status === status) {
+        setSelectedKey(previous.selection)
+        setFilteredExpansion(previous.expansion)
+        setMonth(previous.month)
+        setShowDetail(previous.detail)
+        return
+      }
+      beforeSearch.current = null
+    }
+    setMonth('all')
+  }
+
+  const resetResults = (): void => {
+    setFilteredExpansion(null)
+    setMonth('all')
+    setDeleteKey(null)
+    setShowDetail(false)
+  }
+
+  const clearFilters = (): void => {
+    setScope('all')
+    setKind('all')
+    setStatus('all')
+    resetResults()
   }
 
   const focusAfterEdit = (): void => {
@@ -382,6 +477,7 @@ ${memory.name}`.toLowerCase().includes(needle)
   const toggleProject = (group: PanelGroup, memory: PanelMemory): void => {
     const key = toggleExpanded(openProject, group.key)
     expand(key)
+    if (group.scope === 'user' && listRef.current) listRef.current.scrollTop = 0
     if (key !== null && editing === null && entry?.group.key !== key) {
       setSelectedKey(entryKey(group, memory.name))
       setDeleteKey(null)
@@ -417,41 +513,46 @@ ${memory.name}`.toLowerCase().includes(needle)
         <Icon name="search" size={16} />
         <input ref={searchRef} type="search" name="memory-search" autoComplete="off" spellCheck={false} maxLength={256}
           value={query} placeholder={t('searchPlaceholder')} aria-label={t('searchPlaceholder')}
-          disabled={editing !== null} onChange={event => { setQuery(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }} />
+          disabled={editing !== null} onChange={event => { changeQuery(event.target.value) }} />
         {query && <button type="button" className="dam-icon-btn" aria-label={t('clearSearch')} disabled={editing !== null}
-          onClick={() => { setQuery(''); setMonth('all'); setShowDetail(false); searchRef.current?.focus() }}><Icon name="close" size={14} /></button>}
+          onClick={() => { changeQuery(''); searchRef.current?.focus() }}><Icon name="close" size={14} /></button>}
       </div>
-      <div className="dam-filters">
-        <select className="dam-select" aria-label={t('scopeFilter')} value={scope} disabled={editing !== null}
-          onChange={event => { setScope(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
-          <option value="all">{t('allScopes')}</option>
-          <option value="user">{t('userScopeShort')}</option>
-          <option value="current">{t('currentScope')}</option>
-          <option value="project">{t('projectScope')}</option>
-          {groups.some(g => g.scope === 'project' && !g.current) && <optgroup label={t('auditWorkspace')}>
-            {groups.filter(g => g.scope === 'project' && !g.current).map(g => <option key={g.key} value={`workspace:${g.key}`}>{groupName(g, workspaceCwd, t)}</option>)}
-          </optgroup>}
-        </select>
-        <select className="dam-select" aria-label={t('typeFilter')} value={kind} disabled={editing !== null}
-          onChange={event => { setKind(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
-          <option value="all">{t('allTypes')}</option>
-          {groups.some(group => group.memories.some(memory => memory.event)) && <option value="event">{t('eventTimeline')}</option>}
-          {Object.entries(memoryTypes).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-          {groups.some(group => group.memories.some(memory => memory.procedure)) && <option value="procedure">{t('procedureLabel')}</option>}
-        </select>
-        <select className="dam-select" aria-label={t('statusFilter')} value={status} disabled={editing !== null}
-          onChange={event => { setStatus(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
-          <option value="all">{t('allStatuses')}</option>
-          {Object.entries(memoryStatuses).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-        </select>
-      </div>
-      {filtering && <button type="button" className="dam-text-action" disabled={editing !== null} onClick={resetFilters}>{t('clearFilters')}</button>}
+      <LibraryFilters t={t} count={filterCount} disabled={editing !== null || !active} onClear={clearFilters}>
+        <label><span>{t('filterScope')}</span>
+          <select className="dam-select" aria-label={t('scopeFilter')} value={scope} disabled={editing !== null}
+            onChange={event => { setScope(event.target.value); resetResults() }}>
+            <option value="all">{t('allScopes')}</option>
+            <option value="user">{t('userScopeShort')}</option>
+            <option value="current">{t('currentScope')}</option>
+            <option value="project">{t('projectScope')}</option>
+            {groups.some(g => g.scope === 'project' && !g.current) && <optgroup label={t('auditWorkspace')}>
+              {groups.filter(g => g.scope === 'project' && !g.current).map(g => <option key={g.key} value={`workspace:${g.key}`}>{groupName(g, workspaceCwd, t)}</option>)}
+            </optgroup>}
+          </select>
+        </label>
+        <label><span>{t('filterType')}</span>
+          <select className="dam-select" aria-label={t('typeFilter')} value={kind} disabled={editing !== null}
+            onChange={event => { setKind(event.target.value); resetResults() }}>
+            <option value="all">{t('allTypes')}</option>
+            {groups.some(group => group.memories.some(memory => memory.event)) && <option value="event">{t('eventTimeline')}</option>}
+            {Object.entries(memoryTypes).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+            {groups.some(group => group.memories.some(memory => memory.procedure)) && <option value="procedure">{t('procedureLabel')}</option>}
+          </select>
+        </label>
+        <label><span>{t('memoryState')}</span>
+          <select className="dam-select" aria-label={t('statusFilter')} value={status} disabled={editing !== null}
+            onChange={event => { setStatus(event.target.value); resetResults() }}>
+            <option value="all">{t('allStatuses')}</option>
+            {Object.entries(memoryStatuses).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+          </select>
+        </label>
+      </LibraryFilters>
     </div>
     {needle && <p className="dam-note dam-search-status">{t(searching ? 'searchingBodies'
       : currentSearch !== null && 'failed' in currentSearch ? 'searchBodyFailed'
         : !needsSearch ? 'searchMetadataOnly' : 'searchBodyScope')}</p>}
     {timeline && timelineRecords.length > 0 && <EventTimeline t={t} records={timelineRecords} value={month} disabled={editing !== null}
-      onChange={value => { setMonth(value); setShowDetail(false); setDeleteKey(null) }} />}
+      onChange={value => { setMonth(value); setFilteredExpansion(null); setShowDetail(false); setDeleteKey(null) }} />}
     <div className="dam-library-grid" ref={gridRef} data-detail={showDetail && entry !== null ? 'open' : 'closed'}>
       <section className="dam-record-list" aria-label={t('resultList')}>
         <header className="dam-sidebar-head">
@@ -463,28 +564,30 @@ ${memory.name}`.toLowerCase().includes(needle)
             <span aria-live="polite">{filtering ? t('filteredCount', { n: matches, total }) : t('memoryCount', { n: total })}</span>
           </div>
         </header>
-        {filtering && matches === 0 ? <div className="dam-empty dam-empty-inline">
-          <p>{t(searching ? 'searchingBodies' : 'noSearchHits')}</p>
-        </div> : projectRows.map(({ group, memories }) => {
-          const expanded = group.key === openProject
-          const name = groupName(group, workspaceCwd, t)
-          const headId = `dam-project-head-${group.key}`
-          const listId = `dam-project-list-${group.key}`
-          return <section className="dam-project-group" key={group.key} data-open={expanded || undefined} role="group" aria-labelledby={headId}>
-            <button type="button" id={headId} className="dam-project-head" data-scope={group.current ? 'current' : group.scope} aria-expanded={expanded}
-              aria-controls={expanded ? listId : undefined} disabled={busy || pending !== null}
-              aria-label={t('projectGroupCount', { name, n: memories.length })} title={group.slug}
-              onClick={() => { toggleProject(group, memories[0]!) }}>
-              <span className="dam-project-chevron"><Icon name="chevron" size={14} /></span>
-              <Icon name={group.scope === 'user' ? 'user' : 'folder'} size={15} />
-              <span className="dam-ellipsize dam-project-name">{name}</span>
-              {group.current && <span className="dam-group-caption">{t('currentBadge')}</span>}
-              {group.scope === 'project' && !group.current && <span className="dam-group-caption">{t('readonlyBadge')}</span>}
-              <span className="dam-project-count">{memories.length}</span>
-            </button>
-            {expanded && <ul id={listId} className="dam-records">{memories.map(memory => renderRecord(group, memory))}</ul>}
-          </section>
-        })}
+        <div ref={listRef} className="dam-project-list">
+          {filtering && matches === 0 ? <div className="dam-empty dam-empty-inline">
+            <p>{t(searching ? 'searchingBodies' : 'noSearchHits')}</p>
+          </div> : projectRows.map(({ group, memories }) => {
+            const expanded = group.key === openProject
+            const name = groupName(group, workspaceCwd, t)
+            const headId = `dam-project-head-${group.key}`
+            const listId = `dam-project-list-${group.key}`
+            return <section className="dam-project-group" key={group.key} data-scope={group.scope} data-open={expanded || undefined} role="group" aria-labelledby={headId}>
+              <button type="button" id={headId} className="dam-project-head" data-scope={group.scope === 'user' ? 'user' : group.current ? 'current' : group.scope} aria-expanded={expanded}
+                aria-controls={expanded ? listId : undefined} disabled={busy || pending !== null}
+                aria-label={t('projectGroupCount', { name, n: memories.length })} title={group.slug}
+                onClick={() => { toggleProject(group, memories[0]!) }}>
+                <span className="dam-project-chevron"><Icon name="chevron" size={14} /></span>
+                <Icon name={group.scope === 'user' ? 'user' : 'folder'} size={15} />
+                <span className="dam-ellipsize dam-project-name">{name}</span>
+                {group.current && <span className="dam-group-caption">{t('currentBadge')}</span>}
+                {group.scope === 'project' && !group.current && <span className="dam-group-caption">{t('readonlyBadge')}</span>}
+                <span className="dam-project-count">{memories.length}</span>
+              </button>
+              {expanded && <ul ref={recordsRef} id={listId} className="dam-records">{memories.map(memory => renderRecord(group, memory))}</ul>}
+            </section>
+          })}
+        </div>
       </section>
 
       <aside ref={inspectorRef} className="dam-inspector" aria-label={t('recordDetails')}>
@@ -561,7 +664,10 @@ ${memory.name}`.toLowerCase().includes(needle)
                 timeLookup={effectiveTimeEditing}
                 onClose={() => setHistoryKey(null)} onLocate={memory => {
                   setHistoryKey(null)
-                  resetFilters()
+                  beforeSearch.current = null
+                  setSearchProject(null)
+                  setQuery('')
+                  clearFilters()
                   setExpandedKey(entry.group.key)
                   choose(entry.group, memory)
                 }} />}

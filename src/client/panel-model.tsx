@@ -223,6 +223,7 @@ export function parseLocalDateTime(value: string): number | undefined {
 }
 
 const icons = {
+  filter: ['M3 4h18l-7 8v6l-4 2v-8Z'],
   search: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z', 'm21 21-4.3-4.3'],
   refresh: ['M21 12a9 9 0 1 1-2.6-6.4', 'M21 3v6h-6'],
   download: ['M12 3v12', 'm7 10 5 5 5-5', 'M4 21h16'],

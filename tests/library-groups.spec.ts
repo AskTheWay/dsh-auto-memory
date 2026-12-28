@@ -19,9 +19,21 @@ const order = (rows: Array<{ group: PanelGroup; name: string }>): string[] =>
   orderProjects(rows, group => group.slug).map(row => row.group.key)
 
 describe('orderProjects', () => {
-  it('puts the current project first, then the user scope, then other projects by name', () => {
+  it('keeps user memory above a preferred search result without changing which project opens', () => {
+    const rows = [project('a', 'Alpha'), current('c', 'Current'), user('u', 'User'), project('z', 'Zeta')]
+    const keys = (preferred: string) => orderProjects(rows, g => g.slug, preferred).map(row => row.group.key)
+    expect(keys('z')).toEqual(['u', 'z', 'c', 'a'])
+    expect(keys('u')).toEqual(['u', 'c', 'a', 'z'])
+    expect(keys('absent')).toEqual(['u', 'c', 'a', 'z'])
+    expect(visibleProject(keys('z'), null, 'query', null, 'z')).toBe('z')
+    expect(visibleProject(keys('z'), 'z', 'query', { filter: 'query', key: 'a' }, 'z')).toBe('a')
+    expect(visibleProject(keys('z'), null, 'query', { filter: 'query', key: null }, 'z')).toBeNull()
+    expect(visibleProject(keys('absent'), null, 'query', null, 'absent')).toBe('u')
+  })
+
+  it('pins user memory above the current project and sorts remaining projects by name', () => {
     const rows = [project('z', 'Zeta'), user('u1', 'User one'), project('a', 'Alpha'), current('c', 'Current'), user('u2', 'User two')]
-    expect(order(rows)).toEqual(['c', 'u1', 'u2', 'a', 'z'])
+    expect(order(rows)).toEqual(['u1', 'u2', 'c', 'a', 'z'])
   })
 
   it('orders the remaining projects with locale-aware name comparison', () => {

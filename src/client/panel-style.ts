@@ -163,10 +163,10 @@ export const PANEL_CSS = `
   background: var(--dam-surface);
 }
 .dam-notice[data-error] { border-inline-start: 3px solid var(--dam-danger); }
-.dam-library-tools { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.dam-library-tools { position: relative; display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .dam-shell .dam-search-status { margin-bottom: 10px; }
 .dam-search {
-  flex: 1 1 250px;
+  flex: 1;
   min-width: 0;
   min-height: 36px;
   display: flex;
@@ -197,7 +197,26 @@ export const PANEL_CSS = `
 .dam-event-month { position: relative; overflow: hidden; padding-bottom: 6px; font-variant-numeric: tabular-nums; }
 .dam-event-month[aria-pressed="true"] { color: var(--dam-ink); border-color: var(--dam-plum); background: var(--dam-selected); }
 .dam-event-month-bar { position: absolute; inset: auto auto 0 0; height: 3px; background: var(--dam-plum); pointer-events: none; }
-.dam-filters { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.dam-filter-menu { flex: none; }
+.dam-filter-toggle { min-height: 36px; padding-inline: 12px; }
+.dam-filter-toggle:is([aria-expanded="true"], [data-active]) {
+  border-color: color-mix(in srgb, var(--dam-accent) 55%, var(--dam-line));
+  color: var(--dam-accent); background: var(--dam-selected);
+}
+.dam-filter-toggle .dam-action-count { color: inherit; background: var(--dam-surface); border-radius: 9px; }
+.dam-filter-panel {
+  position: absolute; z-index: 4; inset-block-start: calc(100% + 6px); inset-inline-end: 0;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 14px;
+  width: min(308px, 100%); padding: 14px; border-radius: 9px;
+  background: var(--dam-surface); border: 1px solid var(--dam-line-strong);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 16%), 0 2px 6px rgb(0 0 0 / 6%);
+}
+.dam-filter-panel label { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.dam-filter-panel label > span { color: var(--dam-muted); }
+.dam-filter-panel .dam-select { width: 100%; min-width: 0; max-width: none; }
+.dam-filter-panel .dam-text-action { grid-column: 1 / -1; justify-self: end; min-height: 26px; text-decoration: none; }
+.dam-filter-panel .dam-text-action:disabled { color: var(--dam-muted); }
+.dam-filter-panel .dam-text-action:enabled:hover { text-decoration: underline; }
 .dam-select {
   min-height: 36px;
   max-width: min(100%, 190px);
@@ -219,14 +238,14 @@ export const PANEL_CSS = `
   border-radius: 8px;
 }
 .dam-record-list {
-  min-width: 0; overflow: auto; scrollbar-width: thin;
+  display: flex; flex-direction: column; min-width: 0; overflow: hidden;
   border-inline-end: 1px solid var(--dam-line);
   background: color-mix(in srgb, var(--dam-soft) 48%, var(--dam-surface));
   border-radius: 8px 0 0 8px;
 }
 .dam-sidebar-head, .dam-sidebar-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .dam-sidebar-head {
-  position: sticky; top: 0; z-index: 2; justify-content: space-between; min-height: 44px; padding: 8px 12px;
+  flex: none; justify-content: space-between; min-height: 44px; padding: 8px 12px;
   background: var(--dam-surface); border-block-end: 1px solid var(--dam-line);
 }
 .dam-shell .dam-sidebar-title { font-size: 14px; }
@@ -235,8 +254,14 @@ export const PANEL_CSS = `
   display: flex; align-items: center; width: 100%; gap: 5px; min-height: 38px; padding: 6px 10px 6px 6px;
   border: 0; color: var(--dam-ink); background: transparent; text-align: start; scroll-margin-top: 52px;
 }
+.dam-project-list { min-height: 0; overflow: auto; scrollbar-width: thin; }
+.dam-project-group[data-scope="user"] { display: contents; }
+.dam-project-head[data-scope="user"] {
+  position: sticky; inset-block-start: 0; z-index: 1; background: var(--dam-surface);
+  border-block-end: 1px solid var(--dam-line);
+}
 .dam-project-head:hover { background: var(--dam-hover); }
-.dam-project-head[aria-expanded="true"] { color: var(--dam-green); background: color-mix(in srgb, var(--dam-green) 9%, transparent); }
+.dam-project-head[aria-expanded="true"] { color: var(--dam-green); background: color-mix(in srgb, var(--dam-green) 9%, var(--dam-surface)); }
 .dam-project-chevron { display: inline-flex; color: var(--dam-muted); }
 .dam-project-head[aria-expanded="true"] .dam-project-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: no-preference) { .dam-project-chevron { transition: transform 120ms ease; } }
@@ -650,12 +675,12 @@ export const PANEL_CSS = `
 }
 @container dam-library (max-width: 600px) {
   .dam-library-grid { display: block; height: auto; }
-  .dam-record-list { border: 0; border-radius: 8px; overflow: visible; }
+  .dam-record-list { border: 0; border-radius: 8px; display: block; overflow: visible; }
+  .dam-project-list { overflow: visible; }
   .dam-inspector { overflow: visible; }
   .dam-library-grid[data-detail="closed"] .dam-inspector, .dam-library-grid[data-detail="open"] .dam-record-list { display: none; }
   .dam-back { display: inline-flex; }
-  .dam-filters { width: 100%; }
-  .dam-filters .dam-select { flex: 1 1 80px; max-width: none; min-width: 0; }
+  .dam-filter-toggle { padding-inline: 9px; }
 }
 @container (max-width: 670px) {
   .dam-maintenance, .dam-activity-split { grid-template-columns: minmax(0, 1fr); }
