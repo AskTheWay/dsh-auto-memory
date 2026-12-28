@@ -173,7 +173,7 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
       <header className="dam-header">
         <h1>{t('title')}</h1>
         <div className="dam-header-actions">
-          <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy || refreshing}
+          <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy || refreshing || editing}
             onClick={() => { setNotice(null); void load() }}><Icon name="refresh" /></button>
           <button type="button" className="dam-btn dam-btn-quiet" title={t('exportTip')} disabled={busy} onClick={copy}><Icon name="upload" size={15} />{t('exportShort')}</button>
           <button type="button" className="dam-btn" disabled={busy || editing} onClick={() => { setImportOpen(true) }}>
@@ -220,7 +220,7 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
           {data.legacyProject?.state === 'claimed' && <p className="dam-note">{t('legacyClaimed')}</p>}
           <MemoryLibrary t={t} groups={data.groups} workspaceCwd={data.workspaceCwd} revision={data.revision} active={tab === 'library'} busy={busy} target={target}
             effectiveTimeEditing={data.effectiveTimeEditing}
-            search={search} read={read} write={write} del={del} act={act} onImport={() => { if (!editing && !busy) setImportOpen(true) }} onEditing={setEditing} />
+            search={search} read={read} write={write} del={del} act={act} onImport={() => { if (!editing && !busy) setImportOpen(true) }} onEditing={setEditing} onRefresh={load} />
         </>}
       </section>
 

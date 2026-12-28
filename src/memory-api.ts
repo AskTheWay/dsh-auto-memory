@@ -163,6 +163,7 @@ async function readGroup(
       ...(record.validUntil !== undefined ? { validUntilMs: record.validUntil } : {}),
       ...(record.validFrom !== undefined ? { validFromMs: record.validFrom } : {}),
       ...(record.status !== undefined ? { status: record.status } : {}),
+      ...(record.importance !== undefined ? { importance: record.importance } : {}),
       ...(record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),
       ...(record.supersedes !== undefined ? { supersedes: record.supersedes } : {}),
       ...(record.evidence !== undefined ? { evidence: record.evidence } : {}),
