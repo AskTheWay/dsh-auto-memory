@@ -5,7 +5,7 @@ import type { InjectionItem } from '../prompt.ts'
 import { parseMemoryInstant } from '../memory-history.ts'
 import type { SessionMemoryMode } from '../types.ts'
 
-export type Translate = (key: PluginMemoryLocaleKey, params?: Record<string, string | number>) => string
+export type Translate = (key: PluginMemoryLocaleKey | 'workspace.defaultName', params?: Record<string, string | number>) => string
 
 export interface PanelMemory {
   name: string
@@ -196,7 +196,9 @@ export function workspaceName(cwd: string): string {
 export function groupName(group: PanelGroup, cwd: string | undefined, t: Translate): string {
   if (group.scope === 'user') return t('userScopeShort')
   const path = group.workspaceCwd ?? (group.current ? cwd : undefined)
-  const label = group.workspaceTitle ?? (path ? workspaceName(path) : readableProjectHint(group.slug))
+  const title = group.workspaceTitle ?? (path ? workspaceName(path) : readableProjectHint(group.slug))
+  // Match DSH's workspaceDisplayTitle: only the exact automatic title is localized.
+  const label = title === 'default-workspace' ? t('workspace.defaultName') : title
   return group.legacy ? t('legacyProjectName', { name: label }) : label
 }
 

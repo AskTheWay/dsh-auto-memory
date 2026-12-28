@@ -9,6 +9,19 @@ function project(path?: string, fields: Partial<PanelGroup> = {}): PanelGroup {
 }
 
 describe('workspace names', () => {
+  it('localizes the automatic title with the sidebar key and respects a rename of the same directory', () => {
+    const path = 'D:/work/default-workspace'
+    const groups = [project(path)]
+    const label = (title: string, localized: string) => {
+      const [group] = withWorkspaceTitles(groups, path, [{ path, title }])
+      return groupName(group!, path, key => key === 'workspace.defaultName' ? localized : key)
+    }
+    expect(label('default-workspace', '默认工作区')).toBe('默认工作区')
+    expect(label('default-workspace', 'Default workspace')).toBe('Default workspace')
+    expect(label('我的工作台', '默认工作区')).toBe('我的工作台')
+    expect(label('default-workspace-copy', '默认工作区')).toBe('default-workspace-copy')
+  })
+
   it('uses the sidebar titles by path even for renamed folders and workspaces without sessions', () => {
     const groups = [project(undefined, { current: true }), project('E:/代码/demo'), project('/home/demo')]
     const cwd = 'D:/default-workspace/'
