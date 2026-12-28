@@ -1,47 +1,44 @@
-import { entryTitle, type PanelEntry, type PanelMemory } from './panel-model.tsx'
+import type { PanelGroup } from './panel-model.tsx'
 
 /**
- * Trust-state buckets for the library sidebar. Records are grouped by their
- * explicit trust status; records without one fall into the "active" bucket.
- * Order: verified -> candidate -> disputed -> superseded -> active.
+ * Pure helpers for the library sidebar. The top level is the project (workspace)
+ * list: the current project first, then the user scope, then the rest by name.
  */
-export type TrustBucket = 'verified' | 'candidate' | 'disputed' | 'superseded' | 'active'
-
-export const BUCKET_ORDER: TrustBucket[] = ['verified', 'candidate', 'disputed', 'superseded', 'active']
-
-export interface TrustGroup {
-  bucket: TrustBucket
-  entries: PanelEntry[]
-}
-
-export function trustBucket(memory: PanelMemory): TrustBucket {
-  if (memory.status === 'verified') return 'verified'
-  if (memory.status === 'candidate') return 'candidate'
-  if (memory.status === 'disputed') return 'disputed'
-  if (memory.status === 'superseded') return 'superseded'
-  return 'active'
+export function orderProjects<T extends { group: PanelGroup }>(rows: readonly T[], name: (group: PanelGroup) => string): T[] {
+  return [...rows].sort((a, b) => Number(b.group.current === true) - Number(a.group.current === true)
+    || Number(b.group.scope === 'user') - Number(a.group.scope === 'user')
+    || name(a.group).localeCompare(name(b.group)))
 }
 
 /**
- * Group entries into trust-state buckets for the sidebar. Within a bucket,
- * records sort alphabetically by title (case-insensitive), then by name.
- * Empty buckets are omitted so the sidebar only shows non-empty groups.
+ * Accordion state for the project list: null means every project is collapsed.
+ * Opening another project replaces the previous key; clicking the open one collapses it.
  */
-export function groupByTrustState(entries: PanelEntry[]): TrustGroup[] {
-  const buckets = new Map<TrustBucket, PanelEntry[]>()
-  for (const entry of entries) {
-    const bucket = trustBucket(entry.memory)
-    const list = buckets.get(bucket)
-    if (list === undefined) buckets.set(bucket, [entry])
-    else list.push(entry)
-  }
-  const groups: TrustGroup[] = []
-  for (const bucket of BUCKET_ORDER) {
-    const list = buckets.get(bucket)
-    if (list === undefined || list.length === 0) continue
-    const sorted = [...list].sort((a, b) => entryTitle(a.memory).toLowerCase().localeCompare(entryTitle(b.memory).toLowerCase())
-      || a.memory.name.localeCompare(b.memory.name))
-    groups.push({ bucket, entries: sorted })
-  }
-  return groups
+export function toggleExpanded(current: string | null, key: string): string | null {
+  return current === key ? null : key
 }
+
+/** The accordion starts with every project folded. */
+export const INITIAL_EXPANDED_KEY: string | null = null
+
+/** Search and filters have a temporary accordion, independent of browsing. */
+export function visibleProject(
+  keys: readonly string[], expanded: string | null, filter: string,
+  override: { filter: string; key: string | null } | null,
+): string | null {
+  if (!filter) return pruneExpanded(expanded, keys)
+  if (override?.filter === filter) {
+    if (override.key === null || keys.includes(override.key)) return override.key
+  }
+  return keys[0] ?? null
+}
+
+/** Drop an expansion whose project disappeared after a refresh or a filter change. */
+export function pruneExpanded(expandedKey: string | null, keys: Iterable<string>): string | null {
+  if (expandedKey === null) return null
+  for (const key of keys) if (key === expandedKey) return expandedKey
+  return null
+}
+
+/** Width at or below which the library stacks into list/detail; shared with the stylesheet. */
+export const LIBRARY_STACK_BREAKPOINT = 600

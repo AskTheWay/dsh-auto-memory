@@ -1,72 +1,117 @@
 import { describe, expect, it } from 'vitest'
-import type { PanelEntry, PanelGroup, PanelMemory } from '../src/client/panel-model.tsx'
-import { BUCKET_ORDER, groupByTrustState, trustBucket } from '../src/client/library-groups.ts'
+import type { PanelGroup } from '../src/client/panel-model.tsx'
+import {
+  INITIAL_EXPANDED_KEY, LIBRARY_STACK_BREAKPOINT, orderProjects, pruneExpanded, toggleExpanded, visibleProject,
+} from '../src/client/library-groups.ts'
 
-function memory(name: string, overrides: Partial<PanelMemory> = {}): PanelMemory {
-  return {
-    name,
-    description: `description for ${name}`,
-    type: 'feedback',
-    pinned: false,
-    disabled: false,
-    stale: false,
-    expired: false,
-    aging: false,
-    reads: 0,
-    bytes: 100,
-    ...overrides,
-  }
+function group(key: string, overrides: Partial<PanelGroup> = {}): PanelGroup {
+  return { key, scope: 'user', slug: key, memories: [], indexBytes: 0, ...overrides }
 }
 
-function group(key: string): PanelGroup {
-  return { key, scope: 'user', slug: key, memories: [], indexBytes: 0 }
-}
+const current = (key: string, name: string): { group: PanelGroup; name: string } =>
+  ({ group: group(key, { scope: 'project', slug: name, current: true }), name })
+const user = (key: string, name: string): { group: PanelGroup; name: string } =>
+  ({ group: group(key, { scope: 'user', slug: name }), name })
+const project = (key: string, name: string): { group: PanelGroup; name: string } =>
+  ({ group: group(key, { scope: 'project', slug: name }), name })
 
-function entry(name: string, overrides: Partial<PanelMemory> = {}): PanelEntry {
-  return { group: group('g'), memory: memory(name, overrides) }
-}
+const order = (rows: Array<{ group: PanelGroup; name: string }>): string[] =>
+  orderProjects(rows, group => group.slug).map(row => row.group.key)
 
-describe('trustBucket', () => {
-  it('maps explicit trust states to their buckets', () => {
-    expect(trustBucket(memory('a', { status: 'verified' }))).toBe('verified')
-    expect(trustBucket(memory('a', { status: 'candidate' }))).toBe('candidate')
-    expect(trustBucket(memory('a', { status: 'disputed' }))).toBe('disputed')
-    expect(trustBucket(memory('a', { status: 'superseded' }))).toBe('superseded')
+describe('orderProjects', () => {
+  it('puts the current project first, then the user scope, then other projects by name', () => {
+    const rows = [project('z', 'Zeta'), user('u1', 'User one'), project('a', 'Alpha'), current('c', 'Current'), user('u2', 'User two')]
+    expect(order(rows)).toEqual(['c', 'u1', 'u2', 'a', 'z'])
   })
 
-  it('falls back to the active bucket when no trust state is set', () => {
-    expect(trustBucket(memory('a'))).toBe('active')
+  it('orders the remaining projects with locale-aware name comparison', () => {
+    const rows = [project('b', 'Beta'), project('a', 'alpha'), project('g', 'Gamma')]
+    expect(order(rows)).toEqual(['a', 'b', 'g'])
+  })
+
+  it('does not mutate the input and returns an empty list for no rows', () => {
+    const rows = [project('b', 'Beta'), project('a', 'Alpha')]
+    const snapshot = rows.map(row => row.group.key)
+    order(rows)
+    expect(rows.map(row => row.group.key)).toEqual(snapshot)
+    expect(orderProjects([], group => group.key)).toEqual([])
+  })
+
+  it('keeps the given order between two entries with the same name', () => {
+    const rows = [project('first', 'Same'), project('second', 'Same')]
+    expect(order(rows)).toEqual(['first', 'second'])
   })
 })
 
-describe('groupByTrustState', () => {
-  it('omits empty buckets and emits buckets in canonical order', () => {
-    const entries = [entry('v', { status: 'verified' }), entry('c', { status: 'candidate' })]
-    const groups = groupByTrustState(entries)
-    expect(groups.map(g => g.bucket)).toEqual(['verified', 'candidate'])
+describe('toggleExpanded', () => {
+  it('starts with every project collapsed', () => {
+    expect(INITIAL_EXPANDED_KEY).toBeNull()
   })
 
-  it('places records without a trust state in the active bucket last', () => {
-    const entries = [entry('a'), entry('v', { status: 'verified' })]
-    const groups = groupByTrustState(entries)
-    expect(groups.map(g => g.bucket)).toEqual(['verified', 'active'])
+  it('opens a project from the collapsed state', () => {
+    expect(toggleExpanded(null, 'a')).toBe('a')
   })
 
-  it('sorts records alphabetically by title within a bucket, then by name', () => {
-    const entries = [
-      entry('zeta', { title: 'Beta', status: 'verified' }),
-      entry('alpha', { title: 'Alpha', status: 'verified' }),
-      entry('mid', { status: 'verified' }),
-    ]
-    const groups = groupByTrustState(entries)
-    expect(groups[0]?.entries.map(e => e.memory.name)).toEqual(['alpha', 'zeta', 'mid'])
+  it('replaces the open project when another one is clicked', () => {
+    expect(toggleExpanded('a', 'b')).toBe('b')
   })
 
-  it('returns no groups for an empty input', () => {
-    expect(groupByTrustState([])).toEqual([])
+  it('collapses the open project when its own header is clicked again', () => {
+    expect(toggleExpanded('a', 'a')).toBeNull()
   })
 
-  it('covers every bucket in BUCKET_ORDER', () => {
-    expect(BUCKET_ORDER).toEqual(['verified', 'candidate', 'disputed', 'superseded', 'active'])
+  it('never keeps two projects open at once', () => {
+    let state: string | null = INITIAL_EXPANDED_KEY
+    for (const key of ['a', 'b', 'c', 'd']) {
+      state = toggleExpanded(state, key)
+      expect(state).toBe(key)
+    }
+    expect(toggleExpanded(state, 'd')).toBeNull()
+  })
+})
+
+describe('visibleProject', () => {
+  const projects = ['alpha', 'beta']
+  it('starts folded and restores the browsing selection after clearing a search', () => {
+    expect(visibleProject(projects, null, '', null)).toBeNull()
+    expect(visibleProject(['beta'], 'alpha', 'query', null)).toBe('beta')
+    expect(visibleProject(projects, 'alpha', '', { filter: 'query', key: 'beta' })).toBe('alpha')
+  })
+
+  it('opens the first match and allows switching or folding during search', () => {
+    const first = visibleProject(projects, null, 'q', null)
+    expect(first).toBe('alpha')
+    const next = { filter: 'q', key: toggleExpanded(first, 'beta') }
+    expect(visibleProject(projects, null, 'q', next)).toBe('beta')
+    expect(visibleProject(projects, null, 'q', { filter: 'q', key: toggleExpanded(next.key, 'beta') })).toBeNull()
+  })
+
+  it('handles empty, late and changing results without opening stale projects', () => {
+    const old = { filter: 'q', key: 'beta' }
+    expect(visibleProject([], null, 'q', old)).toBeNull()
+    expect(visibleProject(['alpha'], null, 'q', old)).toBe('alpha')
+    expect(visibleProject(projects, null, 'q', old)).toBe('beta')
+    expect(visibleProject(projects, null, 'different', old)).toBe('alpha')
+  })
+})
+
+describe('pruneExpanded', () => {
+  it('keeps the open project while it is still listed', () => {
+    expect(pruneExpanded('a', ['a', 'b'])).toBe('a')
+  })
+
+  it('clears the open project once it disappears from the list', () => {
+    expect(pruneExpanded('a', ['b', 'c'])).toBeNull()
+    expect(pruneExpanded('a', [])).toBeNull()
+  })
+
+  it('stays collapsed when nothing is open', () => {
+    expect(pruneExpanded(null, ['a'])).toBeNull()
+  })
+})
+
+describe('LIBRARY_STACK_BREAKPOINT', () => {
+  it('stacks into a single column only at 600px or narrower', () => {
+    expect(LIBRARY_STACK_BREAKPOINT).toBe(600)
   })
 })

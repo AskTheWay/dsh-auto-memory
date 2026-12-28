@@ -6,7 +6,7 @@ import { parseProcedure, PROCEDURE_SECTIONS } from '../procedure.ts'
 import { MemoryHistory } from './MemoryHistory.tsx'
 import { EventTimeline, eventMonthKey } from './EventTimeline.tsx'
 import { PanelDialog } from './PanelDialog.tsx'
-import { groupByTrustState, type TrustBucket } from './library-groups.ts'
+import { INITIAL_EXPANDED_KEY, LIBRARY_STACK_BREAKPOINT, orderProjects, pruneExpanded, toggleExpanded, visibleProject } from './library-groups.ts'
 import type { PluginMemoryLocaleKey } from './locales.ts'
 import {
   cancelDiscard, confirmDiscard, requestDiscard, type DiscardOutcome,
@@ -23,11 +23,6 @@ const procedureLabels = {
   preconditions: 'procedurePreconditions', steps: 'procedureSteps',
   verification: 'procedureVerification', source: 'procedureSource',
 } as const
-
-const BUCKET_LABEL_KEYS: Record<TrustBucket, PluginMemoryLocaleKey> = {
-  verified: 'statusVerified', candidate: 'statusCandidate', disputed: 'statusDisputed',
-  superseded: 'statusSuperseded', active: 'activeState',
-}
 
 type PendingDiscard =
   | { kind: 'refresh' }
@@ -70,9 +65,11 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   const [editing, setEditing] = useState<{ entry: PanelEntry; body: string; cwd: string | undefined } | null>(null)
   const [deleteKey, setDeleteKey] = useState<string | null>(null)
   const [returnFocus, setReturnFocus] = useState(false)
-  // Two-panel view state: collapsed sidebar groups, editor dirty flag, a transient
-  // saved badge, and a pending destructive action awaiting inline confirmation.
-  const [collapsed, setCollapsed] = useState<Set<TrustBucket>>(() => new Set())
+  // Two-panel view state: the single expanded project (accordion, null = all
+  // collapsed), editor dirty flag, a transient saved badge, and a pending
+  // destructive action awaiting inline confirmation.
+  const [expandedKey, setExpandedKey] = useState<string | null>(INITIAL_EXPANDED_KEY)
+  const [filteredExpansion, setFilteredExpansion] = useState<{ filter: string; key: string | null } | null>(null)
   const [narrowLayout, setNarrowLayout] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
@@ -81,13 +78,15 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   const headingRef = useRef<HTMLHeadingElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
+  const inspectorRef = useRef<HTMLElement>(null)
   const editButtonRef = useRef<HTMLButtonElement>(null)
-  const discardButtonRef = useRef<HTMLButtonElement>(null)
+  const keepButtonRef = useRef<HTMLButtonElement>(null)
   const pendingTrigger = useRef<HTMLElement | null>(null)
   const pendingRestore = useRef(false)
   const total = groups.reduce((n, g) => n + g.memories.length, 0)
   const needle = query.trim().toLowerCase()
   const filtering = needle.length > 0 || scope !== 'all' || kind !== 'all' || status !== 'all' || month !== 'all'
+  const filter = filtering ? JSON.stringify([needle, scope, kind, status, month]) : ''
   const searchUser = scope === 'all' || scope === 'user'
   const selectedWorkspace = groups.find(group => scope === `workspace:${group.key}`)
   const searchCwd = selectedWorkspace?.workspaceCwd
@@ -115,17 +114,18 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   const filtered = useMemo(() => groups
     .filter(group => scope === 'all' || group.scope === scope || (scope === 'current' && group.current)
       || scope === `workspace:${group.key}`)
-    .toSorted((a, b) => Number(b.current === true) - Number(a.current === true)
-      || Number(b.scope === 'user') - Number(a.scope === 'user'))
-    .map(group => ({ group, memories: group.memories.filter(memory =>
-      (kind === 'all' || (kind === 'event' ? memory.event === true : kind === 'procedure' ? memory.procedure === true : memory.type === kind))
-      && matchesStatus(memory, status)
-      && (!needle || `${entryTitle(memory)}
+    .map(group => {
+      const projectMatch = needle && groupName(group, workspaceCwd, t).toLowerCase().includes(needle)
+      return { group, memories: group.memories.filter(memory =>
+        (kind === 'all' || (kind === 'event' ? memory.event === true : kind === 'procedure' ? memory.procedure === true : memory.type === kind))
+        && matchesStatus(memory, status)
+        && (!needle || projectMatch || `${entryTitle(memory)}
 ${memory.description}
 ${memory.name}`.toLowerCase().includes(needle)
-        || searchHits.has(JSON.stringify([group.scope, group.slug, memory.name]))),
-    ) }))
-    .filter(result => result.memories.length > 0), [groups, scope, kind, status, needle, searchHits])
+          || searchHits.has(JSON.stringify([group.scope, group.slug, memory.name]))),
+      ) }
+    })
+    .filter(result => result.memories.length > 0), [groups, scope, kind, status, needle, searchHits, workspaceCwd, t])
 
   const timelineRecords = useMemo(() => timeline ? filtered.flatMap(row => row.memories) : [], [timeline, filtered])
   const results = useMemo(() => timeline ? filtered.map(row => ({
@@ -135,14 +135,17 @@ ${memory.name}`.toLowerCase().includes(needle)
         || (b.createdMs ?? 0) - (a.createdMs ?? 0) || a.name.localeCompare(b.name)),
   })).filter(row => row.memories.length > 0) : filtered, [filtered, month, timeline])
 
-  // Flat record list for the trust-state sidebar grouping. Timeline mode keeps its
-  // date-ordered scope grouping instead (rendered separately below).
-  const entries = useMemo(() => timeline ? [] : results.flatMap(({ group, memories }) => memories.map(memory => ({ group, memory }))), [results, timeline])
-  const trustGroups = useMemo(() => groupByTrustState(entries), [entries])
+  // Sidebar top level is the project list. Order: current project, user scope, rest by name.
+  const projectRows = useMemo(() => orderProjects(results, group => groupName(group, workspaceCwd, t)), [results, workspaceCwd, t])
+  const openProject = visibleProject(projectRows.map(row => row.group.key), expandedKey, filter, filteredExpansion)
+  useEffect(() => { setExpandedKey(prev => pruneExpanded(prev, groups.map(group => group.key))) }, [groups])
+  useEffect(() => { setFilteredExpansion(null) }, [filter])
 
   const matches = results.reduce((n, row) => n + row.memories.length, 0)
-  const first = results[0]
-  const selectedGroup = results.find(({ group, memories }) => memories.some(memory => entryKey(group, memory.name) === selectedKey))
+  const first = projectRows.find(row => row.group.key === openProject) ?? projectRows[0]
+  const selectedGroup = projectRows.find(({ group, memories }) => (openProject === null || group.key === openProject)
+    && memories.some(memory => entryKey(group, memory.name) === selectedKey))
+
   const selectedMemory = selectedGroup?.memories.find(memory => entryKey(selectedGroup.group, memory.name) === selectedKey)
   const entry = editing?.entry ?? (selectedGroup && selectedMemory
     ? { group: selectedGroup.group, memory: selectedMemory }
@@ -178,6 +181,7 @@ ${memory.name}`.toLowerCase().includes(needle)
     setKind('all')
     setMonth('all')
     setStatus('all')
+    setExpandedKey(target.group.key)
     setSelectedKey(entryKey(target.group, target.memory.name))
     setDeleteKey(null)
     setJustSaved(false)
@@ -187,13 +191,17 @@ ${memory.name}`.toLowerCase().includes(needle)
   useEffect(() => {
     const node = gridRef.current
     if (node === null) return
-    const measure = (): void => { setNarrowLayout(node.getBoundingClientRect().width <= 670) }
+    const measure = (): void => { setNarrowLayout(node.getBoundingClientRect().width <= LIBRARY_STACK_BREAKPOINT) }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => { observer.disconnect() }
   }, [total])
+
+  useEffect(() => {
+    if (inspectorRef.current) inspectorRef.current.scrollTop = 0
+  }, [activeKey])
 
   // Only pull focus into the detail pane when the list is actually hidden on a
   // narrow layout; in the wide two-panel layout focus stays on the chosen row.
@@ -224,13 +232,13 @@ ${memory.name}`.toLowerCase().includes(needle)
     if (!present) { setSelectedKey(null); setJustSaved(false) }
   }, [groups, selectedKey, editing])
 
-  // Move focus to the confirmation's discard button; restore it on dismissal.
+  // Move focus to the safe choice; restore it on dismissal.
   useEffect(() => {
     if (pending !== null) {
       const current = document.activeElement
       pendingTrigger.current = current instanceof HTMLElement ? current : null
       pendingRestore.current = false
-      discardButtonRef.current?.focus()
+      keepButtonRef.current?.focus()
       return
     }
     if (!pendingRestore.current) return
@@ -253,6 +261,11 @@ ${memory.name}`.toLowerCase().includes(needle)
     return () => { document.removeEventListener('keydown', onKey) }
   }, [pending])
 
+  const expand = (key: string | null): void => {
+    if (filter) setFilteredExpansion({ filter, key })
+    else setExpandedKey(key)
+  }
+
   const choose = (group: PanelGroup, memory: PanelMemory): void => {
     setSelectedKey(entryKey(group, memory.name))
     setDeleteKey(null)
@@ -262,6 +275,7 @@ ${memory.name}`.toLowerCase().includes(needle)
 
   const runOutcome = (action: PendingDiscard, outcome: DiscardOutcome): void => {
     if (outcome.closeEditor) finishEdit()
+    if (action.kind === 'select' && outcome.run === 'select') expand(action.group.key)
     if (outcome.run === 'refresh') onRefresh()
     else if (outcome.run === 'select' && action.kind === 'select') choose(action.group, action.memory)
   }
@@ -275,7 +289,8 @@ ${memory.name}`.toLowerCase().includes(needle)
   }
 
   const selectRecord = (group: PanelGroup, memory: PanelMemory): void => {
-    if (entryKey(group, memory.name) === activeKey) return
+    if (busy) return
+    if (entryKey(group, memory.name) === activeKey) { setSelectedKey(activeKey); setShowDetail(true); return }
     requestDiscardAction({ kind: 'select', group, memory })
   }
 
@@ -291,6 +306,7 @@ ${memory.name}`.toLowerCase().includes(needle)
     setKind('all')
     setMonth('all')
     setStatus('all')
+    setDeleteKey(null)
     setShowDetail(false)
   }
 
@@ -301,7 +317,9 @@ ${memory.name}`.toLowerCase().includes(needle)
   }
 
   const beginEdit = (): void => {
-    if (entry === null || currentBody === null || !('body' in currentBody)) return
+    if (editing !== null || entry === null || currentBody === null || !('body' in currentBody)) return
+    setSelectedKey(activeKey)
+    setShowDetail(true)
     setEditing({ entry, body: currentBody.body, cwd: entryCwd })
     setDeleteKey(null)
     setJustSaved(false)
@@ -310,6 +328,8 @@ ${memory.name}`.toLowerCase().includes(needle)
   }
 
   const finishEdit = (): void => {
+    setPending(null)
+    if (editing && openProject !== null && openProject !== editing.entry.group.key) expand(editing.entry.group.key)
     setEditing(null)
     setDirty(false)
     onEditing(false)
@@ -359,124 +379,128 @@ ${memory.name}`.toLowerCase().includes(needle)
     }
   }
 
-  const toggleGroup = (bucket: TrustBucket): void => setCollapsed(prev => {
-    const next = new Set(prev)
-    if (next.has(bucket)) next.delete(bucket); else next.add(bucket)
-    return next
-  })
+  const toggleProject = (group: PanelGroup, memory: PanelMemory): void => {
+    const key = toggleExpanded(openProject, group.key)
+    expand(key)
+    if (key !== null && editing === null && entry?.group.key !== key) {
+      setSelectedKey(entryKey(group, memory.name))
+      setDeleteKey(null)
+      setJustSaved(false)
+    }
+  }
 
   const renderRecord = (group: PanelGroup, memory: PanelMemory): ReactNode => {
     const key = entryKey(group, memory.name)
     const hit = searchHits.get(JSON.stringify([group.scope, group.slug, memory.name]))
     const summary = hit === undefined ? memory.description : `${t(hit.field === 'body' ? 'searchHitBody' : 'searchHitKeyword')} · ${hit.excerpt}`
     return <li key={key}><button type="button" className="dam-record" id={`dam-record-${key}`} data-kind={memory.type} aria-current={key === activeKey ? 'true' : undefined}
-      onClick={() => { selectRecord(group, memory) }}>
+      disabled={busy || pending !== null} title={entryTitle(memory)} onClick={() => { selectRecord(group, memory) }}>
       <span className="dam-record-main">
         <span className="dam-record-title">
           <span className="dam-ellipsize" title={entryTitle(memory)}>{entryTitle(memory)}</span>{memory.pinned && <Icon name="pin" size={13} />}
         </span>
-        <span className="dam-record-summary"><span className="dam-record-kind">{memory.event ? memory.occurredOn ?? t('eventUnknownDate') : memory.procedure ? t('procedureLabel') : memoryTypeLabel(memory.type, t)}</span><span className="dam-ellipsize" title={summary}>{summary}</span></span>
+        <span className="dam-record-summary"><span className="dam-ellipsize" title={summary}>{summary}</span></span>
       </span>
-      <MemoryStatus memory={memory} t={t} />
-      <span className="dam-record-reads">{memory.reads}</span>
+      <span className="dam-record-meta">
+        <span className="dam-record-kind">{memory.event ? memory.occurredOn ?? t('eventUnknownDate') : memory.procedure ? t('procedureLabel') : memoryTypeLabel(memory.type, t)}</span>
+        <MemoryStatus memory={memory} t={t} />
+      </span>
     </button></li>
   }
 
   return total === 0 ? <div className="dam-empty">
     <h2>{t('emptyTitle')}</h2><p>{t('emptyLibrary')}</p>
     <button type="button" className="dam-btn" onClick={onImport}>{t('importBtn')}</button>
-  </div> : <div className="dam-library-grid" ref={gridRef} data-detail={showDetail ? 'open' : 'closed'}>
+  </div> : <div className="dam-library">
+    <div className="dam-library-tools">
+      <div className="dam-search">
+        <Icon name="search" size={16} />
+        <input ref={searchRef} type="search" name="memory-search" autoComplete="off" spellCheck={false} maxLength={256}
+          value={query} placeholder={t('searchPlaceholder')} aria-label={t('searchPlaceholder')}
+          disabled={editing !== null} onChange={event => { setQuery(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }} />
+        {query && <button type="button" className="dam-icon-btn" aria-label={t('clearSearch')} disabled={editing !== null}
+          onClick={() => { setQuery(''); setMonth('all'); setShowDetail(false); searchRef.current?.focus() }}><Icon name="close" size={14} /></button>}
+      </div>
+      <div className="dam-filters">
+        <select className="dam-select" aria-label={t('scopeFilter')} value={scope} disabled={editing !== null}
+          onChange={event => { setScope(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
+          <option value="all">{t('allScopes')}</option>
+          <option value="user">{t('userScopeShort')}</option>
+          <option value="current">{t('currentScope')}</option>
+          <option value="project">{t('projectScope')}</option>
+          {groups.some(g => g.scope === 'project' && !g.current) && <optgroup label={t('auditWorkspace')}>
+            {groups.filter(g => g.scope === 'project' && !g.current).map(g => <option key={g.key} value={`workspace:${g.key}`}>{groupName(g, workspaceCwd, t)}</option>)}
+          </optgroup>}
+        </select>
+        <select className="dam-select" aria-label={t('typeFilter')} value={kind} disabled={editing !== null}
+          onChange={event => { setKind(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
+          <option value="all">{t('allTypes')}</option>
+          {groups.some(group => group.memories.some(memory => memory.event)) && <option value="event">{t('eventTimeline')}</option>}
+          {Object.entries(memoryTypes).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+          {groups.some(group => group.memories.some(memory => memory.procedure)) && <option value="procedure">{t('procedureLabel')}</option>}
+        </select>
+        <select className="dam-select" aria-label={t('statusFilter')} value={status} disabled={editing !== null}
+          onChange={event => { setStatus(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
+          <option value="all">{t('allStatuses')}</option>
+          {Object.entries(memoryStatuses).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+        </select>
+      </div>
+      {filtering && <button type="button" className="dam-text-action" disabled={editing !== null} onClick={resetFilters}>{t('clearFilters')}</button>}
+    </div>
+    {needle && <p className="dam-note dam-search-status">{t(searching ? 'searchingBodies'
+      : currentSearch !== null && 'failed' in currentSearch ? 'searchBodyFailed'
+        : !needsSearch ? 'searchMetadataOnly' : 'searchBodyScope')}</p>}
+    {timeline && timelineRecords.length > 0 && <EventTimeline t={t} records={timelineRecords} value={month} disabled={editing !== null}
+      onChange={value => { setMonth(value); setShowDetail(false); setDeleteKey(null) }} />}
+    <div className="dam-library-grid" ref={gridRef} data-detail={showDetail && entry !== null ? 'open' : 'closed'}>
       <section className="dam-record-list" aria-label={t('resultList')}>
         <header className="dam-sidebar-head">
-          <h2 className="dam-sidebar-title">{t('resourceManager')}</h2>
-          {busy && <span className="dam-note dam-sidebar-loading" role="status">{t('loadingLibrary')}</span>}
-        </header>
-        <div className="dam-sidebar-tools">
-          <div className="dam-search">
-            <Icon name="search" size={16} />
-            <input ref={searchRef} type="search" name="memory-search" autoComplete="off" spellCheck={false} maxLength={256}
-              value={query} placeholder={t('searchPlaceholder')} aria-label={t('searchPlaceholder')}
-              disabled={editing !== null} onChange={event => { setQuery(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }} />
-            {query && <button type="button" className="dam-icon-btn" aria-label={t('clearSearch')} disabled={editing !== null}
-              onClick={() => { setQuery(''); setMonth('all'); setShowDetail(false); searchRef.current?.focus() }}><Icon name="close" size={14} /></button>}
+          <div className="dam-sidebar-heading">
+            <h2 className="dam-sidebar-title">{t('resourceManager')}</h2>
+            {busy && <span className="dam-note dam-sidebar-loading" role="status">{t('loadingLibrary')}</span>}
           </div>
-          <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy}
-            onClick={requestRefresh}><Icon name="refresh" /></button>
-        </div>
-        <div className="dam-filters">
-          <select className="dam-select" aria-label={t('scopeFilter')} value={scope} disabled={editing !== null}
-            onChange={event => { setScope(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
-            <option value="all">{t('allScopes')}</option>
-            <option value="user">{t('userScopeShort')}</option>
-            <option value="current">{t('currentScope')}</option>
-            <option value="project">{t('projectScope')}</option>
-            {groups.some(g => g.scope === 'project' && !g.current) && <optgroup label={t('auditWorkspace')}>
-              {groups.filter(g => g.scope === 'project' && !g.current).map(g => <option key={g.key} value={`workspace:${g.key}`}>{groupName(g, workspaceCwd, t)}</option>)}
-            </optgroup>}
-          </select>
-          <select className="dam-select" aria-label={t('typeFilter')} value={kind} disabled={editing !== null}
-            onChange={event => { setKind(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
-            <option value="all">{t('allTypes')}</option>
-            {groups.some(group => group.memories.some(memory => memory.event)) && <option value="event">{t('eventTimeline')}</option>}
-            {Object.entries(memoryTypes).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-            {groups.some(group => group.memories.some(memory => memory.procedure)) && <option value="procedure">{t('procedureLabel')}</option>}
-          </select>
-          <select className="dam-select" aria-label={t('statusFilter')} value={status} disabled={editing !== null}
-            onChange={event => { setStatus(event.target.value); setMonth('all'); setShowDetail(false); setDeleteKey(null) }}>
-            <option value="all">{t('allStatuses')}</option>
-            {Object.entries(memoryStatuses).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-          </select>
-        </div>
-        {needle && <p className="dam-note dam-search-status">{t(searching ? 'searchingBodies'
-          : currentSearch !== null && 'failed' in currentSearch ? 'searchBodyFailed'
-            : !needsSearch ? 'searchMetadataOnly' : 'searchBodyScope')}</p>}
-        {timeline && timelineRecords.length > 0 && <EventTimeline t={t} records={timelineRecords} value={month} disabled={editing !== null}
-          onChange={value => { setMonth(value); setShowDetail(false); setDeleteKey(null) }} />}
-        <div className="dam-record-columns">
-          <div><span aria-live="polite">{filtering ? t('filteredCount', { n: matches, total }) : t('memoryCount', { n: total })}</span>
-            {filtering && <button type="button" className="dam-text-action" disabled={editing !== null} onClick={resetFilters}>{t('clearFilters')}</button>}</div>
-          <span>{t('memoryState')}</span><span>{t('memoryReads')}</span>
-        </div>
+          <div className="dam-sidebar-count">
+            <span aria-live="polite">{filtering ? t('filteredCount', { n: matches, total }) : t('memoryCount', { n: total })}</span>
+          </div>
+        </header>
         {filtering && matches === 0 ? <div className="dam-empty dam-empty-inline">
-          <p>{t('noSearchHits')}</p>
-          <button type="button" className="dam-btn" onClick={resetFilters}>{t('clearFilters')}</button>
-        </div> : timeline
-          ? results.map(({ group, memories }) => <section className="dam-record-group" key={group.key} aria-label={groupName(group, workspaceCwd, t)}>
-              <h3 className="dam-record-group-head" data-scope={group.current ? 'current' : group.scope}>
-                <Icon name={group.scope === 'user' ? 'user' : 'folder'} size={14} />
-                <span className="dam-ellipsize" title={group.slug}>{groupName(group, workspaceCwd, t)}</span>
-                {group.current && <span className="dam-group-caption">{t('currentBadge')}</span>}
-                {group.scope === 'project' && !group.current && <span className="dam-group-caption">{t('readonlyBadge')}</span>}
-              </h3>
-              <ul className="dam-records">{memories.map(memory => renderRecord(group, memory))}</ul>
-            </section>)
-          : trustGroups.map(({ bucket, entries: bucketEntries }) => {
-              const expanded = needle !== '' || !collapsed.has(bucket)
-              const label = t(BUCKET_LABEL_KEYS[bucket])
-              const headId = `dam-trust-head-${bucket}`
-              const listId = `dam-trust-list-${bucket}`
-              return <section className="dam-trust-group" key={bucket} role="group" aria-labelledby={headId}>
-                <button type="button" id={headId} className="dam-trust-group-head" aria-expanded={expanded}
-                  aria-controls={listId} aria-disabled={needle !== '' || undefined}
-                  aria-label={t('trustGroupCount', { label, n: bucketEntries.length })}
-                  onClick={() => { if (needle === '') toggleGroup(bucket) }}>
-                  <Icon name="chevron" size={14} />
-                  <span className="dam-ellipsize">{label}</span>
-                  <span className="dam-trust-count">{bucketEntries.length}</span>
-                </button>
-                {expanded && <ul id={listId} className="dam-records">{bucketEntries.map(e => renderRecord(e.group, e.memory))}</ul>}
-              </section>
-            })}
+          <p>{t(searching ? 'searchingBodies' : 'noSearchHits')}</p>
+        </div> : projectRows.map(({ group, memories }) => {
+          const expanded = group.key === openProject
+          const name = groupName(group, workspaceCwd, t)
+          const headId = `dam-project-head-${group.key}`
+          const listId = `dam-project-list-${group.key}`
+          return <section className="dam-project-group" key={group.key} data-open={expanded || undefined} role="group" aria-labelledby={headId}>
+            <button type="button" id={headId} className="dam-project-head" data-scope={group.current ? 'current' : group.scope} aria-expanded={expanded}
+              aria-controls={expanded ? listId : undefined} disabled={busy || pending !== null}
+              aria-label={t('projectGroupCount', { name, n: memories.length })} title={group.slug}
+              onClick={() => { toggleProject(group, memories[0]!) }}>
+              <span className="dam-project-chevron"><Icon name="chevron" size={14} /></span>
+              <Icon name={group.scope === 'user' ? 'user' : 'folder'} size={15} />
+              <span className="dam-ellipsize dam-project-name">{name}</span>
+              {group.current && <span className="dam-group-caption">{t('currentBadge')}</span>}
+              {group.scope === 'project' && !group.current && <span className="dam-group-caption">{t('readonlyBadge')}</span>}
+              <span className="dam-project-count">{memories.length}</span>
+            </button>
+            {expanded && <ul id={listId} className="dam-records">{memories.map(memory => renderRecord(group, memory))}</ul>}
+          </section>
+        })}
       </section>
 
-      <aside className="dam-inspector" aria-label={t('recordDetails')}>
+      <aside ref={inspectorRef} className="dam-inspector" aria-label={t('recordDetails')}>
         {entry === null ? <p className="dam-note">{t('pickMemory')}</p> : <>
           <button type="button" className="dam-btn dam-btn-quiet dam-back" disabled={editing !== null} onClick={back}><Icon name="back" />{t('backToList')}</button>
           <header className="dam-inspector-head">
             <div className="dam-inspector-location"><Icon name={entry.group.scope === 'user' ? 'user' : 'folder'} size={14} />
               <span className="dam-ellipsize" title={entry.group.slug}>{groupName(entry.group, workspaceCwd, t)}</span>
               <span className="dam-inspector-kind" data-kind={entry.memory.type}>{entry.memory.event ? t('trackedEvent') : entry.memory.procedure ? t('procedureLabel') : memoryTypeLabel(entry.memory.type, t)}</span></div>
-            <h2 ref={headingRef} tabIndex={-1}>{entryTitle(entry.memory)}</h2>
+            <div className="dam-inspector-titlebar">
+              <h2 ref={headingRef} tabIndex={-1}>{entryTitle(entry.memory)}</h2>
+              <span className="dam-inspector-meta">
+                <span>{formatBytes(entry.memory.bytes)}</span>
+                {entry.memory.updatedMs !== undefined && <time dateTime={new Date(entry.memory.updatedMs).toISOString()} title={t('recordUpdated')}>{formatDate(entry.memory.updatedMs)}</time>}
+              </span>
+            </div>
             {entry.memory.description ? <p>{entry.memory.description}</p> : null}
             <div className="dam-detail-badges" aria-live="polite">
               <MemoryStatus memory={entry.memory} t={t} includeTrust />
@@ -488,17 +512,16 @@ ${memory.name}`.toLowerCase().includes(needle)
           <div className="dam-detail-toolbar">
             <div className="dam-mode-toggle" role="group" aria-label={t('viewMode')}>
               <button type="button" className="dam-mode-btn" aria-pressed={editing === null} onClick={requestPreview}>{t('preview')}</button>
-              <button ref={editButtonRef} type="button" className="dam-mode-btn" aria-pressed={editing !== null} disabled={!canEdit}
-                title={!canEdit ? t('bodyLoading') : undefined} onClick={beginEdit}>{t('edit')}</button>
-              <span className="dam-mode-sublabel">{t(editing === null ? 'rendered' : 'markdown')}</span>
+              <button ref={editButtonRef} type="button" className="dam-mode-btn" aria-pressed={editing !== null} disabled={!canEdit || editing !== null}
+                title={!editable ? t('projectNeedsSession') : bodyFailed ? t('bodyLoadFailed') : !canEdit ? t('bodyLoading') : undefined} onClick={beginEdit}>{t('edit')}</button>
             </div>
             <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy}
               onClick={requestRefresh}><Icon name="refresh" /></button>
           </div>
           {pending !== null && <div className="dam-notice dam-discard-confirm" role="alertdialog" aria-labelledby="dam-discard-message">
             <span id="dam-discard-message">{t('confirmDiscard')}</span><div className="dam-actions">
-              <button ref={discardButtonRef} type="button" className="dam-btn dam-btn-danger" disabled={busy} onClick={confirmPending}>{t('discardAction')}</button>
-              <button type="button" className="dam-btn" disabled={busy} onClick={dismissPending}>{t('cancel')}</button>
+              <button type="button" className="dam-btn dam-btn-danger" disabled={busy} onClick={confirmPending}>{t('discardAction')}</button>
+              <button ref={keepButtonRef} type="button" className="dam-btn" disabled={busy} onClick={dismissPending}>{t('cancel')}</button>
             </div>
           </div>}
           {bodyFailed && editing === null && <div className="dam-notice" role="alert" data-error="true">
@@ -506,16 +529,28 @@ ${memory.name}`.toLowerCase().includes(needle)
             <button type="button" className="dam-btn" onClick={() => { setReadRetry(n => n + 1) }}>{t('retry')}</button>
           </div>}
           {editing !== null ? <MemoryEditor key={activeKey} t={t} memory={editing.entry.memory} body={editing.body}
-            effectiveTimeEditing={effectiveTimeEditing} busy={busy} onDirtyChange={setDirty}
-            onCancel={finishEdit} onSave={async patch => { if (await update(patch, false)) { setJustSaved(true); finishEdit() } }} /> : <>
+            effectiveTimeEditing={effectiveTimeEditing} busy={busy || pending !== null || !active} onDirtyChange={setDirty}
+            onCancel={requestPreview} onSave={async patch => { if (await update(patch, false)) { setJustSaved(true); finishEdit() } }} /> : <>
+            <section className="dam-body-section"><h3>{t(entry.memory.procedure ? 'procedureLabel' : 'bodyField')}</h3>
+              {!editable ? <p className="dam-note">{t('projectNeedsSession')}</p>
+                : currentBody === null ? <p className="dam-note" role="status">{t('bodyLoading')}</p>
+                  : 'failed' in currentBody ? <p className="dam-note">{t('bodyLoadFailed')}</p>
+                    : procedure === undefined ? <>
+                      {entry.memory.procedure && <p className="dam-danger-text">{t('procedureFormatInvalid')}</p>}
+                      <pre className="dam-body">{currentBody.body || '—'}</pre>
+                    </> : <dl className="dam-procedure-body">
+                      {PROCEDURE_SECTIONS.map(section => <div key={section}>
+                        <dt>{t(procedureLabels[section])}</dt><dd><pre className="dam-body">{procedure[section]}</pre></dd>
+                      </div>)}
+                    </dl>}
+            </section>
+
             <dl className="dam-record-facts">
               {entry.memory.event && <div><dt>{t('eventOccurredOn')}</dt><dd>{entry.memory.occurredOn
                 ? <time dateTime={entry.memory.occurredOn}>{entry.memory.occurredOn}</time> : t('eventUnknownDate')}</dd></div>}
-              <div><dt>{t('memoryState')}</dt><dd className="dam-detail-states"><MemoryStatus memory={entry.memory} t={t} includeTrust /></dd></div>
               <div><dt>{t('memoryReads')}</dt><dd>{entry.memory.reads}</dd></div>
               {(entry.memory.legacyReads ?? 0) > 0 && <div><dt>{t('memoryLegacyReads')}</dt><dd>{entry.memory.legacyReads}</dd></div>}
               {entry.memory.indexed !== undefined && <div><dt>{t('diskIndex')}</dt><dd>{t(entry.memory.indexed ? 'indexIncluded' : 'indexExcluded')}</dd></div>}
-              {entry.memory.updatedMs !== undefined && <div><dt>{t('recordUpdated')}</dt><dd>{formatDate(entry.memory.updatedMs)}</dd></div>}
               {entry.memory.validUntilMs !== undefined && <div><dt>{t('recordValidity')}</dt><dd>{formatDate(entry.memory.validUntilMs)}</dd></div>}
               {entry.memory.validFromMs !== undefined && <div><dt>{t('effectiveTime')}</dt><dd>{formatDate(entry.memory.validFromMs)}</dd></div>}
             </dl>
@@ -527,6 +562,7 @@ ${memory.name}`.toLowerCase().includes(needle)
                 onClose={() => setHistoryKey(null)} onLocate={memory => {
                   setHistoryKey(null)
                   resetFilters()
+                  setExpandedKey(entry.group.key)
                   choose(entry.group, memory)
                 }} />}
             </>}
@@ -547,20 +583,6 @@ ${memory.name}`.toLowerCase().includes(needle)
               {editable && entry.memory.status === 'disputed' && <button type="button" className="dam-btn" disabled={busy}
                 onClick={() => { void update({ status: 'candidate' }, true) }}>{t('restoreAction')}</button>}
             </section>}
-
-            <section className="dam-body-section"><h3>{t(entry.memory.procedure ? 'procedureLabel' : 'bodyField')}</h3>
-              {!editable ? <p className="dam-note">{t('projectNeedsSession')}</p>
-                : currentBody === null ? <p className="dam-note" role="status">{t('bodyLoading')}</p>
-                  : 'failed' in currentBody ? <p className="dam-note">{t('bodyLoadFailed')}</p>
-                    : procedure === undefined ? <>
-                      {entry.memory.procedure && <p className="dam-danger-text">{t('procedureFormatInvalid')}</p>}
-                      <pre className="dam-body">{currentBody.body || '—'}</pre>
-                    </> : <dl className="dam-procedure-body">
-                      {PROCEDURE_SECTIONS.map(section => <div key={section}>
-                        <dt>{t(procedureLabels[section])}</dt><dd><pre className="dam-body">{procedure[section]}</pre></dd>
-                      </div>)}
-                    </dl>}
-            </section>
 
             {entry.memory.importedFrom && <p className="dam-note">{t('importedBadge')}</p>}
             {entry.group.indexText && !editable && <>
@@ -595,6 +617,7 @@ ${memory.name}`.toLowerCase().includes(needle)
         </>}
       </aside>
     </div>
+  </div>
 }
 
 function MemoryEditor({ t, memory, body, effectiveTimeEditing, busy, onDirtyChange, onCancel, onSave }: {
@@ -661,12 +684,12 @@ function MemoryEditor({ t, memory, body, effectiveTimeEditing, busy, onDirtyChan
   submitRef.current = submit
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.repeat || event.isComposing || event.shiftKey || event.altKey) return
+      if (busy || event.repeat || event.isComposing || event.shiftKey || event.altKey) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); submitRef.current() }
     }
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('keydown', onKey) }
-  }, [])
+  }, [busy])
 
   return <form className="dam-editor" onSubmit={event => { event.preventDefault(); submit() }}>
     <label>{t('titleField')}<input ref={titleRef} name="title" autoComplete="off" maxLength={80} value={title} disabled={busy} onChange={e => { setTitle(e.target.value) }} /></label>
