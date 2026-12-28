@@ -575,7 +575,7 @@ ${memory.name}`.toLowerCase().includes(needle)
             return <section className="dam-project-group" key={group.key} data-scope={group.scope} data-open={expanded || undefined} role="group" aria-labelledby={headId}>
               <button type="button" id={headId} className="dam-project-head" data-scope={group.scope === 'user' ? 'user' : group.current ? 'current' : group.scope} aria-expanded={expanded}
                 aria-controls={expanded ? listId : undefined} disabled={busy || pending !== null}
-                aria-label={t('projectGroupCount', { name, n: memories.length })} title={group.slug}
+                aria-label={t('projectGroupCount', { name, n: memories.length })} title={group.workspaceCwd ?? name}
                 onClick={() => { toggleProject(group, memories[0]!) }}>
                 <span className="dam-project-chevron"><Icon name="chevron" size={14} /></span>
                 <Icon name={group.scope === 'user' ? 'user' : 'folder'} size={15} />
@@ -595,7 +595,7 @@ ${memory.name}`.toLowerCase().includes(needle)
           <button type="button" className="dam-btn dam-btn-quiet dam-back" disabled={editing !== null} onClick={back}><Icon name="back" />{t('backToList')}</button>
           <header className="dam-inspector-head">
             <div className="dam-inspector-location"><Icon name={entry.group.scope === 'user' ? 'user' : 'folder'} size={14} />
-              <span className="dam-ellipsize" title={entry.group.slug}>{groupName(entry.group, workspaceCwd, t)}</span>
+              <span className="dam-ellipsize" title={entry.group.workspaceCwd ?? groupName(entry.group, workspaceCwd, t)}>{groupName(entry.group, workspaceCwd, t)}</span>
               <span className="dam-inspector-kind" data-kind={entry.memory.type}>{entry.memory.event ? t('trackedEvent') : entry.memory.procedure ? t('procedureLabel') : memoryTypeLabel(entry.memory.type, t)}</span></div>
             <div className="dam-inspector-titlebar">
               <h2 ref={headingRef} tabIndex={-1}>{entryTitle(entry.memory)}</h2>

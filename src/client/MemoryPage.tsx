@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { withWorkspaceTitles } from './workspace-names.ts'
 import type { MemoryFace } from './index.ts'
 import { ClaudeImport } from './ClaudeImport.tsx'
 import { ConsolidationDetails, MemoryActivity } from './MemoryActivity.tsx'
@@ -32,10 +33,15 @@ interface LibraryData {
   legacyProject: LegacyProject | null
 }
 
-export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktreeReference, setWorktreeReference,
+export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSessions, getWorktreeReference, setWorktreeReference,
   getSessionMemoryMode, setSessionMemoryMode, search, read, write, del, currentCwd, importScan, importApply, auditStats, healthReport,
   exportAgents, configGet, configSet, dreamProposals, dreamApply, extractNow }: MemoryPageProps): ReactNode {
-  const [data, setData] = useState<LibraryData | null>(null)
+  const [libraryData, setData] = useState<LibraryData | null>(null)
+  const workspaces = useSyncExternalStore(workspaceNames.subscribe, workspaceNames.getSnapshot)
+  const data = useMemo(() => libraryData && {
+    ...libraryData,
+    groups: withWorkspaceTitles(libraryData.groups, libraryData.workspaceCwd, workspaces),
+  }, [libraryData, workspaces])
   const [stats, setStats] = useState<AuditStats | null>(null)
   const [health, setHealth] = useState<HealthReport | null>(null)
   const [settings, setSettings] = useState<SettingsView | null>(null)

@@ -17,6 +17,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { workspaceSource } from './workspace-names.ts'
 import { MemoryPage } from './MemoryPage.tsx'
 import { PANEL_CSS } from './panel-style.ts'
 import type { AuditStats, HealthReport, LegacyProject, PanelGroup, ReferenceSession, SettingsView, SessionMemoryStatus, WorktreeReferenceStatus } from './panel-model.tsx'
@@ -43,6 +44,7 @@ export const inject = ['slots', 'locale', 'sessions']
 
 /** 面板可用的操作面(宿主半路由的浏览器侧封装;组件永不直接拿 ctx)。 */
 export interface MemoryFace {
+  workspaceNames: ReturnType<typeof workspaceSource>
   list: () => Promise<{ groups: PanelGroup[]; maxBytes: number; budgetBytes?: number; claudeImportPending?: number;
     legacyProject?: LegacyProject | null; effectiveTimeEditing?: boolean; sessionMemoryModes?: boolean; worktreeReferences?: boolean }>
   adoptLegacy: (cwd: string, slug: string) => Promise<Response>
@@ -102,6 +104,7 @@ const BASE = 'api/auto-memory'
 
 function memoryFace(ctx: ClientContext): MemoryFace {
   return {
+    workspaceNames: workspaceSource(ctx.get('workspaces')),
     list: async () => {
       const cwd = currentCwd(ctx)
       const query = cwd === undefined ? '' : `?cwd=${encodeURIComponent(cwd)}`

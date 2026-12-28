@@ -44,6 +44,7 @@ export interface PanelGroup {
   current?: boolean
   legacy?: boolean
   workspaceCwd?: string
+  workspaceTitle?: string
   memories: PanelMemory[]
   indexBytes: number
   indexText?: string | null
@@ -194,10 +195,14 @@ export function workspaceName(cwd: string): string {
 
 export function groupName(group: PanelGroup, cwd: string | undefined, t: Translate): string {
   if (group.scope === 'user') return t('userScopeShort')
-  if (group.current && cwd) return workspaceName(cwd)
-  const label = group.slug.replace(/~p2~[a-f0-9]{64}--$/i, '--').replace(/^--|--$/g, '')
-  const short = label.length > 40 ? `…${label.slice(-39)}` : label
-  return group.legacy ? t('legacyProjectName', { name: short }) : short
+  const path = group.workspaceCwd ?? (group.current ? cwd : undefined)
+  const label = group.workspaceTitle ?? (path ? workspaceName(path) : readableProjectHint(group.slug))
+  return group.legacy ? t('legacyProjectName', { name: label }) : label
+}
+
+function readableProjectHint(slug: string): string {
+  return slug.replace(/~p2~[a-f0-9]{64}--$/i, '--').replace(/^--|--$/g, '')
+    .replace(/~([a-f0-9]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 }
 
 export function formatDate(ms: number): string {

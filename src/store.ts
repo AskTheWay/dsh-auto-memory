@@ -24,6 +24,7 @@ import { isMemoryTimestamp } from './memory-history.ts'
 import { availableForRecall, parseProcedure } from './procedure.ts'
 import { isEventDate } from './event-date.ts'
 import type { MemoryEvidence, MemoryOrigin, MemoryRecord, MemoryScope, MemoryStatus, MemoryType } from './types.ts'
+import { legacyProjectKey } from './legacy-project-key.ts'
 import { USER_SCOPE_DIR } from './types.ts'
 
 const MEMORY_TYPES: readonly MemoryType[] = ['user', 'feedback', 'project', 'reference'] as const
@@ -34,34 +35,7 @@ export const INDEX_FILENAME = 'MEMORY.md'
 /** 大小写不敏感文件系统(NTFS/APFS)上与索引文件冲突的保留名。 */
 const RESERVED_NAMES = new Set(['memory'])
 
-/**
- * 把会话 cwd 编码为文件系统安全的项目目录名。
- * 照抄官方算法(packages/session/session-persistence-jsonl/src/format.ts projectKey):
- * `/` `\` `:` 折叠为 `-`,非 [A-Za-z0-9._-] 字符转 `~XXXX` 大写十六进制,
- * 去前导 `-`,空串用 `root`,限长 251,整体包成 `--<slug>--`。
- * 与 $DSH_HOME/sessions 的目录命名一致(如 `--D-a-b--`)。
- */
-export function legacyProjectKey(cwd: string): string {
-  if (cwd.length === 0) throw new Error('cannot encode an empty project path')
-  let readable = ''
-  let separatorRun = false
-  for (let i = 0; i < cwd.length; i++) {
-    const code = cwd.charCodeAt(i)
-    const ch = String.fromCharCode(code)
-    if (ch === '/' || ch === '\\' || ch === ':') {
-      if (!separatorRun) readable += '-'
-      separatorRun = true
-    } else if (ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)) {
-      readable += ch
-      separatorRun = false
-    } else {
-      readable += '~' + code.toString(16).toUpperCase().padStart(4, '0')
-      separatorRun = false
-    }
-  }
-  const slug = readable.replace(/^-+/, '') || 'root'
-  return `--${slug.slice(0, 251)}--`
-}
+export { legacyProjectKey }
 
 /** Hash the whole normalized path. The '~p2~' marker cannot appear in a legacy key. */
 export function projectKey(cwd: string): string {
