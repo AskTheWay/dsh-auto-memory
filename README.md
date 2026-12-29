@@ -224,10 +224,10 @@ See the evaluation guide for metrics and reproduction commands. [Current evaluat
 
 **Verified platform matrix** (manually tested, not just declared):
 
-| | CLI | Desktop | Web profile |
-|---|---|---|---|
-| dsh version | 0.1.5-rc.2 | 0.2.0-rc.2 | 0.2.2-rc.3 |
-| status | ✓ tools/prompt/consolidation | ✓ panel + import + audit | ✓ panel + settings + health (5 boards) |
+| | CLI | Desktop | Web profile | Web profile |
+|---|---|---|---|---|
+| dsh version | 0.1.5-rc.2 | 0.2.0-rc.2 | 0.2.2-rc.3 | 0.4.0-rc.1 |
+| status | ✓ tools/prompt/consolidation | ✓ panel + import + audit | ✓ panel + settings + health (5 boards) | ✓ Memory Library, settings API, tool visibility by session |
 
 **Run `npm test` for the current regression results.**
 
