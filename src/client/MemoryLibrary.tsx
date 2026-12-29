@@ -4,6 +4,7 @@ import type { LibrarySearchHit } from '../recall.ts'
 import { buildMemoryHistory } from '../memory-history.ts'
 import { parseProcedure, PROCEDURE_SECTIONS } from '../procedure.ts'
 import { MemoryHistory } from './MemoryHistory.tsx'
+import { MemoryMarkdown } from './MemoryMarkdown.tsx'
 import { EventTimeline, eventMonthKey } from './EventTimeline.tsx'
 import { INITIAL_EXPANDED_KEY, LIBRARY_STACK_BREAKPOINT, orderProjects, pruneExpanded, toggleExpanded, visibleProject } from './library-groups.ts'
 import type { PluginMemoryLocaleKey } from './locales.ts'
@@ -633,10 +634,10 @@ ${memory.name}`.toLowerCase().includes(needle)
                 : 'failed' in currentBody ? <p className="dam-note">{t('bodyLoadFailed')}</p>
                   : procedure === undefined ? <>
                     {entry.memory.procedure && <p className="dam-danger-text">{t('procedureFormatInvalid')}</p>}
-                    <pre className="dam-body">{currentBody.body || '—'}</pre>
+                    <MemoryMarkdown key={activeKey} source={currentBody.body} t={t} />
                   </> : <dl className="dam-procedure-body">
                     {PROCEDURE_SECTIONS.map(section => <div key={section}>
-                      <dt>{t(procedureLabels[section])}</dt><dd><pre className="dam-body">{procedure[section]}</pre></dd>
+                      <dt>{t(procedureLabels[section])}</dt><dd><MemoryMarkdown key={activeKey} source={procedure[section]} t={t} /></dd>
                     </div>)}
                   </dl>}
             </section>

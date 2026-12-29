@@ -365,7 +365,7 @@ export const PANEL_CSS = `
 .dam-evidence-source { display: flex; align-items: baseline; gap: 8px; color: var(--dam-muted); font-size: 11px; }
 .dam-evidence-source code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dam-body-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--dam-line); }
-.dam-body-section h3 { color: var(--dam-muted); margin-bottom: 8px; }
+.dam-body-section > h3 { color: var(--dam-muted); margin-bottom: 8px; }
 .dam-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -374,6 +374,44 @@ export const PANEL_CSS = `
   line-height: 1.75;
   margin: 5px 0 0;
 }
+.dam-markdown { white-space: normal; min-width: 0; max-width: 100%; }
+.dam-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1.25em 0 .45em; font-weight: 650; line-height: 1.35; color: var(--dam-ink); }
+.dam-markdown h1 { font-size: 1.55em; }
+.dam-markdown h2 { font-size: 1.32em; }
+.dam-markdown h3 { font-size: 1.16em; }
+.dam-markdown h4 { font-size: 1.05em; }
+.dam-markdown h5 { font-size: 1em; }
+.dam-markdown h6 { font-size: .95em; color: var(--dam-muted); }
+.dam-markdown :is(p, blockquote, ul, ol, pre, .dam-table-scroll) { margin: .8em 0; }
+.dam-markdown :is(ol, ul) { padding-inline-start: 1.65em; }
+.dam-markdown ul { list-style: disc; }
+.dam-markdown ol { list-style: decimal; }
+.dam-markdown li > :is(ul, ol, p) { margin-block: .25em; }
+.dam-markdown li + li { margin-top: .2em; }
+.dam-markdown li::marker { color: var(--dam-muted); }
+.dam-markdown .task-list-item { list-style: none; }
+.dam-markdown input[type="checkbox"] { margin-inline: -1.5em .35em; accent-color: var(--dam-accent); }
+.dam-markdown blockquote { padding-inline-start: 1em; border-inline-start: 3px solid var(--dam-line-strong); color: var(--dam-muted); }
+.dam-markdown a { color: var(--dam-accent); text-decoration: underline; text-underline-offset: .18em; }
+.dam-markdown img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
+.dam-markdown .dam-image { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.dam-markdown :is(code, pre) { font: .93em/1.6 ui-monospace, Consolas, monospace; }
+.dam-markdown code { padding: .12em .34em; border-radius: 4px; background: var(--dam-soft); }
+.dam-markdown pre, .dam-markdown .dam-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--dam-line); border-radius: 6px; }
+.dam-markdown pre { padding: 12px 14px; background: var(--dam-soft); white-space: pre; overflow-wrap: normal; tab-size: 4; }
+.dam-markdown pre code { padding: 0; background: transparent; font: inherit; }
+.dam-markdown :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) { color: var(--dam-plum); }
+.dam-markdown :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--dam-green); }
+.dam-markdown :is(.hljs-title, .hljs-built_in, .hljs-name, .hljs-type) { color: var(--dam-blue); }
+.dam-markdown :is(.hljs-number, .hljs-attr, .hljs-deletion) { color: var(--dam-clay); }
+.dam-markdown :is(.hljs-comment, .hljs-quote) { color: var(--dam-muted); font-style: italic; }
+.dam-markdown table { width: 100%; border-collapse: collapse; font-size: .96em; }
+.dam-markdown :is(th, td) { border: 1px solid var(--dam-line); padding: 6px 11px; text-align: start; min-width: 5em; }
+.dam-markdown th { background: var(--dam-soft); font-weight: 600; }
+.dam-markdown hr { margin: 1.25em 0; border: 0; border-top: 1px solid var(--dam-line); }
+.dam-markdown .footnotes { border-top: 1px solid var(--dam-line); margin-top: 1.4em; font-size: .9em; color: var(--dam-muted); }
+.dam-markdown > :first-child { margin-top: 0; }
+.dam-markdown > :last-child { margin-bottom: 0; }
 .dam-inspector-actions { margin-top: 16px; border-block-start: 1px solid var(--dam-line); padding-top: 12px; }
 .dam-delete-confirm { margin-top: 11px; padding: 10px 12px; border: 1px solid var(--dam-line); border-inline-start: 2px solid var(--dam-danger); }
 .dam-delete-confirm p { margin-bottom: 7px; }
@@ -430,7 +468,7 @@ export const PANEL_CSS = `
 .dam-history-version { display: grid; justify-items: start; gap: 8px; min-width: 0; padding: 8px 10px; }
 .dam-history-version .dam-evidence-box { width: 100%; margin: 0; }
 .dam-procedure-body { display: grid; gap: 8px; margin: 0; }
-.dam-procedure-body > div { padding: 8px 10px; border: 1px solid var(--dam-line); border-radius: 6px; }
+.dam-procedure-body > div { min-width: 0; padding: 8px 10px; border: 1px solid var(--dam-line); border-radius: 6px; }
 .dam-procedure-body dt { color: var(--dam-clay); font-weight: 600; }
 .dam-procedure-body dd { margin: 0; min-width: 0; }
 .dam-history-split .dam-split-option { flex-wrap: wrap; }
