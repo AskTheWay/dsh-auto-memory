@@ -5,7 +5,7 @@ import type { InjectionItem } from '../prompt.ts'
 import { parseMemoryInstant } from '../memory-history.ts'
 import type { SessionMemoryMode } from '../types.ts'
 
-export type Translate = (key: PluginMemoryLocaleKey, params?: Record<string, string | number>) => string
+export type Translate = (key: PluginMemoryLocaleKey | 'workspace.defaultName', params?: Record<string, string | number>) => string
 
 export interface PanelMemory {
   name: string
@@ -26,6 +26,8 @@ export interface PanelMemory {
   status?: string
   supersededBy?: string
   supersedes?: string
+  /** Importance weight; higher values rank the memory higher in recall. */
+  importance?: number
   evidence?: { sessionId: string; quote: string }
   createdMs?: number
   reads: number
@@ -42,6 +44,7 @@ export interface PanelGroup {
   current?: boolean
   legacy?: boolean
   workspaceCwd?: string
+  workspaceTitle?: string
   memories: PanelMemory[]
   indexBytes: number
   indexText?: string | null
@@ -192,10 +195,16 @@ export function workspaceName(cwd: string): string {
 
 export function groupName(group: PanelGroup, cwd: string | undefined, t: Translate): string {
   if (group.scope === 'user') return t('userScopeShort')
-  if (group.current && cwd) return workspaceName(cwd)
-  const label = group.slug.replace(/~p2~[a-f0-9]{64}--$/i, '--').replace(/^--|--$/g, '')
-  const short = label.length > 40 ? `…${label.slice(-39)}` : label
-  return group.legacy ? t('legacyProjectName', { name: short }) : short
+  const path = group.workspaceCwd ?? (group.current ? cwd : undefined)
+  const title = group.workspaceTitle ?? (path ? workspaceName(path) : readableProjectHint(group.slug))
+  // Match DSH's workspaceDisplayTitle: only the exact automatic title is localized.
+  const label = title === 'default-workspace' ? t('workspace.defaultName') : title
+  return group.legacy ? t('legacyProjectName', { name: label }) : label
+}
+
+function readableProjectHint(slug: string): string {
+  return slug.replace(/~p2~[a-f0-9]{64}--$/i, '--').replace(/^--|--$/g, '')
+    .replace(/~([a-f0-9]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 }
 
 export function formatDate(ms: number): string {
@@ -221,6 +230,7 @@ export function parseLocalDateTime(value: string): number | undefined {
 }
 
 const icons = {
+  filter: ['M3 4h18l-7 8v6l-4 2v-8Z'],
   search: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z', 'm21 21-4.3-4.3'],
   refresh: ['M21 12a9 9 0 1 1-2.6-6.4', 'M21 3v6h-6'],
   download: ['M12 3v12', 'm7 10 5 5 5-5', 'M4 21h16'],

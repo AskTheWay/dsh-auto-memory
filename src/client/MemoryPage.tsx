@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { withWorkspaceTitles } from './workspace-names.ts'
 import type { MemoryFace } from './index.ts'
 import { ClaudeImport } from './ClaudeImport.tsx'
 import { ConsolidationDetails, MemoryActivity } from './MemoryActivity.tsx'
@@ -32,10 +33,15 @@ interface LibraryData {
   legacyProject: LegacyProject | null
 }
 
-export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktreeReference, setWorktreeReference,
+export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSessions, getWorktreeReference, setWorktreeReference,
   getSessionMemoryMode, setSessionMemoryMode, search, read, write, del, currentCwd, importScan, importApply, auditStats, healthReport,
   exportAgents, configGet, configSet, dreamProposals, dreamApply, extractNow }: MemoryPageProps): ReactNode {
-  const [data, setData] = useState<LibraryData | null>(null)
+  const [libraryData, setData] = useState<LibraryData | null>(null)
+  const workspaces = useSyncExternalStore(workspaceNames.subscribe, workspaceNames.getSnapshot)
+  const data = useMemo(() => libraryData && {
+    ...libraryData,
+    groups: withWorkspaceTitles(libraryData.groups, libraryData.workspaceCwd, workspaces),
+  }, [libraryData, workspaces])
   const [stats, setStats] = useState<AuditStats | null>(null)
   const [health, setHealth] = useState<HealthReport | null>(null)
   const [settings, setSettings] = useState<SettingsView | null>(null)
@@ -46,6 +52,7 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
   const [refreshing, setRefreshing] = useState(true)
   const [editing, setEditing] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [indexesOpen, setIndexesOpen] = useState(false)
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const refreshId = useRef(0)
@@ -131,16 +138,13 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
     rootRef.current?.scrollTo({ top: 0 })
   }
 
-  const canRenew = (record: MemoryTarget): boolean => {
-    const entry = find(record)
-    return entry?.group.scope === 'user' || (entry?.group.current === true && data?.workspaceCwd !== undefined)
-  }
+  const canRenew = (record: MemoryTarget): boolean => find(record) !== null
 
   const renew = async (record: MemoryTarget): Promise<void> => {
     const entry = find(record)
-    if (!entry || !canRenew(record)) return
+    if (!entry) return
     const { group, memory } = entry
-    const key = { name: memory.name, scope: group.scope, cwd: group.scope === 'project' ? data?.workspaceCwd : undefined }
+    const key = { name: memory.name, scope: group.scope, slug: group.scope === 'project' ? group.slug : undefined }
     await act(async () => write({ ...key, title: memory.title, description: memory.description, type: memory.type,
       body: (await read(key)).body, pinned: memory.pinned, disabled: memory.disabled, status: memory.status,
       validUntilMs: Date.now() + 90 * 86_400_000,
@@ -160,7 +164,7 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
     }) })
   }
 
-  const queue = data?.groups.filter(group => !group.legacy).flatMap(group => group.memories.filter(memory => memory.status === 'candidate' || memory.status === 'disputed')
+  const queue = data?.groups.flatMap(group => group.memories.filter(memory => memory.status === 'candidate' || memory.status === 'disputed')
     .map(memory => ({ group, memory }))) ?? []
 
   const copy = (): void => {
@@ -173,7 +177,7 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
       <header className="dam-header">
         <h1>{t('title')}</h1>
         <div className="dam-header-actions">
-          <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy || refreshing}
+          <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy || refreshing || editing}
             onClick={() => { setNotice(null); void load() }}><Icon name="refresh" /></button>
           <button type="button" className="dam-btn dam-btn-quiet" title={t('exportTip')} disabled={busy} onClick={copy}><Icon name="upload" size={15} />{t('exportShort')}</button>
           <button type="button" className="dam-btn" disabled={busy || editing} onClick={() => { setImportOpen(true) }}>
@@ -210,6 +214,11 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
         {data === null ? refreshing && <p className="dam-note" role="status">{t('loading')}</p> : <>
           <IndexBudget t={t} data={data} />
           <div className="dam-library-utilities">
+            {data.groups.length > 0 && <button type="button" className="dam-btn" aria-haspopup="dialog"
+              onClick={() => setIndexesOpen(true)}>{t('indexPreview')}</button>}
+            {indexesOpen && data.groups.length > 0 && <PanelDialog t={t} title={t('indexPreview')} wide onClose={() => setIndexesOpen(false)}>
+              <IndexContents t={t} groups={data.groups} workspaceCwd={data.workspaceCwd} />
+            </PanelDialog>}
             {data.legacyProject?.state === 'available' && data.workspaceCwd && <LegacyAdoption key={data.workspaceCwd}
               t={t} cwd={data.workspaceCwd} slug={data.legacyProject.slug} disabled={busy || editing} onCopy={copyLegacy} />}
             {data.sessionMemoryModes && <SessionMemoryControl t={t} sessions={referenceSessions}
@@ -220,7 +229,7 @@ export function MemoryPage({ t, list, adoptLegacy, referenceSessions, getWorktre
           {data.legacyProject?.state === 'claimed' && <p className="dam-note">{t('legacyClaimed')}</p>}
           <MemoryLibrary t={t} groups={data.groups} workspaceCwd={data.workspaceCwd} revision={data.revision} active={tab === 'library'} busy={busy} target={target}
             effectiveTimeEditing={data.effectiveTimeEditing}
-            search={search} read={read} write={write} del={del} act={act} onImport={() => { if (!editing && !busy) setImportOpen(true) }} onEditing={setEditing} />
+            search={search} read={read} write={write} del={del} act={act} onImport={() => { if (!editing && !busy) setImportOpen(true) }} onEditing={setEditing} onRefresh={load} />
         </>}
       </section>
 

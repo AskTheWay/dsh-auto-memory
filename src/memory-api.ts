@@ -20,7 +20,7 @@ import { isSessionMemoryMode, type SessionMemoryModes } from './session-memory.t
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
-import { MemoryStore, INDEX_FILENAME, isStale, isExpired, isAging, memoryScore, parseMemory, projectKey, isProjectKey, readProjectCwd } from './store.ts'
+import { MemoryStore, INDEX_FILENAME, isStale, isExpired, isAging, memoryScore, parseMemory, projectKey, isProjectKey, isMemoryGroupSlug, readProjectCwd } from './store.ts'
 import { normalizeName } from './store.ts'
 import { descriptionSimilarity } from './matching.ts'
 import { proseLinkNames } from './links.ts'
@@ -163,6 +163,7 @@ async function readGroup(
       ...(record.validUntil !== undefined ? { validUntilMs: record.validUntil } : {}),
       ...(record.validFrom !== undefined ? { validFromMs: record.validFrom } : {}),
       ...(record.status !== undefined ? { status: record.status } : {}),
+      ...(record.importance !== undefined ? { importance: record.importance } : {}),
       ...(record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),
       ...(record.supersedes !== undefined ? { supersedes: record.supersedes } : {}),
       ...(record.evidence !== undefined ? { evidence: record.evidence } : {}),
@@ -175,6 +176,17 @@ async function readGroup(
     })
   }
   return group
+}
+
+function panelTarget({ scope, cwd, slug }: { scope: MemoryScope; cwd?: string; slug?: string }) {
+  if (scope === 'user' && slug === undefined) return undefined
+  if (scope !== 'project') throw new Error('invalid memory scope')
+  if (slug !== undefined) {
+    if (typeof slug !== 'string' || cwd !== undefined) throw new Error('invalid project target')
+    return { slug }
+  }
+  if (typeof cwd !== 'string' || !cwd.trim()) throw new Error('project scope requires cwd')
+  return cwd
 }
 
 /** 全量记录扫描(health.report 用):与 readGroup 同纪律(symlink 排除/坏文件跳过),但保留完整记录。 */
@@ -293,7 +305,7 @@ export async function scanGroups(rootDir: string, staleAfterDays: number | (() =
     return groups
   }
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.isDirectory() || !entry.name.startsWith('--') || !entry.name.endsWith('--')) continue
+    if (!entry.isDirectory() || !isMemoryGroupSlug(entry.name)) continue
     const group = await readGroup(join(rootDir, entry.name), 'project', entry.name, stale, now)
     if (!isProjectKey(entry.name)) group.legacy = true
     else {
@@ -528,8 +540,9 @@ export function registerMemoryApi(
       let input: unknown
       try { input = await request.json() } catch { return json({ error: 'invalid JSON' }, 400) }
       if (input === null || typeof input !== 'object' || Array.isArray(input)) return json({ error: 'invalid search' }, 400)
-      const { query, user, cwd } = input as Record<string, unknown>
+      const { query, user, cwd, projects } = input as Record<string, unknown>
       if (typeof query !== 'string' || query.trim().length === 0 || query.length > LIBRARY_QUERY_LIMIT
+        || (projects !== undefined && (cwd !== undefined || !Array.isArray(projects) || projects.some(p => typeof p !== 'string')))
         || typeof user !== 'boolean' || (cwd !== undefined && (typeof cwd !== 'string' || cwd.trim().length === 0))) {
         return json({ error: 'invalid query or scope' }, 400)
       }
@@ -537,10 +550,21 @@ export function registerMemoryApi(
         user ? store.list('user', undefined, request.signal) : [],
         typeof cwd === 'string' ? store.list('project', cwd, request.signal) : [],
       ])
-      return json({ hits: [
-        ...searchLibrary(userRows, query, USER_SCOPE_DIR),
-        ...(typeof cwd === 'string' ? searchLibrary(projectRows, query, projectKey(cwd)) : []),
-      ] })
+      const hits = searchLibrary(userRows, query, USER_SCOPE_DIR)
+      if (typeof cwd === 'string') hits.push(...searchLibrary(projectRows, query, projectKey(cwd)))
+      if (Array.isArray(projects)) {
+        for (const slug of new Set<string>(projects)) {
+          request.signal.throwIfAborted()
+          try {
+            const records = await store.listProjectGroup(slug, request.signal)
+            hits.push(...searchLibrary(records, query, slug))
+          } catch {
+            request.signal.throwIfAborted()
+            return json({ error: 'project group unavailable' }, 400)
+          }
+        }
+      }
+      return json({ hits })
     },
   })
 
@@ -550,10 +574,9 @@ export function registerMemoryApi(
       const url = new URL(request.url)
       const name = url.searchParams.get('name') ?? ''
       const scope = (url.searchParams.get('scope') ?? 'user') as MemoryScope
-      const cwd = scope === 'project' ? url.searchParams.get('cwd') ?? undefined : undefined
-      if (scope === 'project' && cwd === undefined) return json({ error: 'project scope requires cwd' }, 400)
       try {
-        const record = await store.read(name, scope, cwd)
+        const target = panelTarget({ scope, cwd: url.searchParams.get('cwd') ?? undefined, slug: url.searchParams.get('slug') ?? undefined })
+        const record = await store.read(name, scope, target)
         if (record === null) return json({ error: 'not found' }, 404)
         return json({ name: record.name, title: record.title, description: record.description, type: record.type, body: record.body, pinned: record.pinned === true, disabled: record.disabled === true })
       } catch (error) {
@@ -567,7 +590,7 @@ export function registerMemoryApi(
     fetch: async (request) => {
       try {
         const body = (await request.json()) as {
-          cwd?: string; scope: MemoryScope; name: string; title?: string
+          cwd?: string; slug?: string; scope: MemoryScope; name: string; title?: string
           description: string; type: MemoryType; body: string; pinned?: boolean; disabled?: boolean
           status?: MemoryStatus
           supersedes?: string
@@ -575,10 +598,7 @@ export function registerMemoryApi(
           validUntilMs?: number
           validFromMs?: number
         }
-        const cwd = body.scope === 'project' ? body.cwd : undefined
-        if (body.scope === 'project' && (cwd === undefined || cwd.length === 0)) {
-          return json({ error: 'project scope requires cwd' }, 400)
-        }
+        const target = panelTarget(body)
         // 入参校验(与工具/固化路径对齐——审查确认面板路由曾"裸奔":非法 type
         // 或空 description 落盘后 parseMemory 拒收,文件成不可见不可删的幽灵)
         const name = normalizeName(body.name)
@@ -616,7 +636,7 @@ export function registerMemoryApi(
           description: body.description.trim().slice(0, 160),
           type: body.type,
           body: content,
-        }, body.scope, cwd)
+        }, body.scope, target)
         return json({ ok: true, name })
       } catch (error) {
         return json({ error: String(error) }, 400)
@@ -845,12 +865,8 @@ export function registerMemoryApi(
     path: `${BASE}/memory.delete`, methods: ['POST'], requestBody: 'buffered',
     fetch: async (request) => {
       try {
-        const body = (await request.json()) as { cwd?: string; scope: MemoryScope; name: string }
-        const cwd = body.scope === 'project' ? body.cwd : undefined
-        if (body.scope === 'project' && (cwd === undefined || cwd.length === 0)) {
-          return json({ error: 'project scope requires cwd' }, 400)
-        }
-        const removed = await store.delete(body.name, body.scope, cwd)
+        const body = (await request.json()) as { cwd?: string; slug?: string; scope: MemoryScope; name: string }
+        const removed = await store.delete(body.name, body.scope, panelTarget(body))
         return removed ? json({ ok: true }) : json({ error: 'not found' }, 404)
       } catch (error) {
         return json({ error: String(error) }, 400)

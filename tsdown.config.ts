@@ -1,3 +1,4 @@
+import { dirname, resolve } from 'node:path'
 import { defineConfig } from 'tsdown'
 
 // 基线模块表(浏览器模块表 PLATFORM_MODULES):必须保持 external。
@@ -32,6 +33,15 @@ export default [
     outDir: 'lib',
     format: ['cjs'],
     platform: 'browser',
+    // vfile's private imports can resolve to Node builtins in CJS builds.
+    plugins: [{
+      name: 'vfile-browser',
+      resolveId(id, importer) {
+        if (/^#min(path|proc|url)$/.test(id) && importer?.replaceAll('\\', '/').endsWith('/vfile/lib/index.js')) {
+          return resolve(dirname(importer), `${id.slice(1)}.browser.js`)
+        }
+      },
+    }],
     target: 'es2024',
     dts: true,
     clean: false, // 不能清掉宿主半产物

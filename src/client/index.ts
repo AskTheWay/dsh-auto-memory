@@ -17,6 +17,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { workspaceSource } from './workspace-names.ts'
 import { MemoryPage } from './MemoryPage.tsx'
 import { PANEL_CSS } from './panel-style.ts'
 import type { AuditStats, HealthReport, LegacyProject, PanelGroup, ReferenceSession, SettingsView, SessionMemoryStatus, WorktreeReferenceStatus } from './panel-model.tsx'
@@ -43,6 +44,7 @@ export const inject = ['slots', 'locale', 'sessions']
 
 /** 面板可用的操作面(宿主半路由的浏览器侧封装;组件永不直接拿 ctx)。 */
 export interface MemoryFace {
+  workspaceNames: ReturnType<typeof workspaceSource>
   list: () => Promise<{ groups: PanelGroup[]; maxBytes: number; budgetBytes?: number; claudeImportPending?: number;
     legacyProject?: LegacyProject | null; effectiveTimeEditing?: boolean; sessionMemoryModes?: boolean; worktreeReferences?: boolean }>
   adoptLegacy: (cwd: string, slug: string) => Promise<Response>
@@ -51,10 +53,10 @@ export interface MemoryFace {
   setWorktreeReference: (sessionId: string, source: string | null) => Promise<Response>
   getSessionMemoryMode: (sessionId: string, signal: AbortSignal) => Promise<SessionMemoryStatus>
   setSessionMemoryMode: (sessionId: string, mode: SessionMemoryMode) => Promise<Response>
-  search: (query: { query: string; user: boolean; cwd?: string }, signal: AbortSignal) => Promise<{ hits: LibrarySearchHit[] }>
-  read: (query: { name: string; scope: string; cwd?: string }) => Promise<{ body: string; pinned: boolean; disabled: boolean }>
-  write: (payload: { cwd?: string; scope: string; name: string; title?: string; description: string; type: string; body: string; pinned?: boolean; disabled?: boolean; status?: string; supersedes?: string; validUntilMs?: number; validFromMs?: number }) => Promise<Response>
-  del: (payload: { cwd?: string; scope: string; name: string }) => Promise<Response>
+  search: (query: { query: string; user: boolean; projects: string[] }, signal: AbortSignal) => Promise<{ hits: LibrarySearchHit[] }>
+  read: (query: { name: string; scope: string; slug?: string }) => Promise<{ body: string; pinned: boolean; disabled: boolean }>
+  write: (payload: { slug?: string; scope: string; name: string; title?: string; description: string; type: string; body: string; pinned?: boolean; disabled?: boolean; status?: string; supersedes?: string; validUntilMs?: number; validFromMs?: number }) => Promise<Response>
+  del: (payload: { slug?: string; scope: string; name: string }) => Promise<Response>
   /** 当前会话工作区的 cwd(项目组操作的定位键;无会话时 undefined)。 */
   currentCwd: () => string | undefined
   /** 0.8.0 导入桥:扫描 Claude Code 记忆(只读预览;0.10.0 起逐条带导入状态)。 */
@@ -102,6 +104,7 @@ const BASE = 'api/auto-memory'
 
 function memoryFace(ctx: ClientContext): MemoryFace {
   return {
+    workspaceNames: workspaceSource(ctx.get('workspaces')),
     list: async () => {
       const cwd = currentCwd(ctx)
       const query = cwd === undefined ? '' : `?cwd=${encodeURIComponent(cwd)}`
@@ -142,9 +145,9 @@ function memoryFace(ctx: ClientContext): MemoryFace {
       if (!response.ok) throw new Error(`library.search HTTP ${String(response.status)}`)
       return (await response.json()) as Awaited<ReturnType<MemoryFace['search']>>
     },
-    read: async ({ name, scope, cwd }) => {
+    read: async ({ name, scope, slug }) => {
       const params = new URLSearchParams({ name, scope })
-      if (cwd !== undefined) params.set('cwd', cwd)
+      if (slug !== undefined) params.set('slug', slug)
       const response = await fetch(`${BASE}/memory.read?${params}`)
       // 非 2xx 必须抛错:调用方据此中止编辑/置顶——旧实现把 {error} 当数据,
       // 空 body 整条重写会清空记忆正文(审查确认的 major)

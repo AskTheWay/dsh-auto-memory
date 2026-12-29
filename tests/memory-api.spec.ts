@@ -88,6 +88,52 @@ afterEach(async () => {
   await fsp.rm(base, { recursive: true, force: true })
 })
 
+it('管理页按项目编号对所有项目和旧版记录读写，保护其他同名记录', async () => {
+  mount(home)
+  const other = join(base, 'other')
+  const record = { name: 'same', type: 'feedback', description: 'entry', body: 'original' } as const
+  await store.write(record, 'project', CWD)
+  await store.write(record, 'user')
+  await store.write({ ...record, body: 'needle' }, 'project', other)
+  const legacy = legacyProjectKey(CWD)
+  const root = join(base, 'memory-root')
+  await fsp.mkdir(join(root, legacy))
+  await fsp.copyFile(join(store.dir('project', other), 'same.md'), join(root, legacy, 'same.md'))
+  const projects = [projectKey(other), legacy]
+  const search = await post('library.search', { query: 'needle', user: false, projects })
+  expect((await search.json()).hits.map((hit: { slug: string }) => hit.slug).sort()).toEqual([...projects].sort())
+  for (const slug of projects) {
+    const target = { scope: 'project', slug, name: record.name }
+    const read = () => routes.get(`${BASE}/memory.read`)!(new Request(`http://local${BASE}/memory.read?${new URLSearchParams(target)}`))
+    expect((await (await read()).json()).body).toBe('needle')
+    expect((await post('memory.write', { ...record, ...target, body: 'edited', pinned: true })).status).toBe(200)
+    expect(await (await read()).json()).toMatchObject({ body: 'edited', pinned: true })
+    expect(await fsp.readFile(join(root, slug, 'MEMORY.md'), 'utf8')).toContain('same')
+    expect((await post('memory.delete', target)).status).toBe(200)
+    expect((await read()).status).toBe(404)
+    expect((await post('memory.write', { ...target, ...record })).ok).toBe(false)
+  }
+  expect((await store.read('same', 'project', CWD))?.body).toBe('original')
+  expect((await store.read('same', 'user'))?.body).toBe('original')
+})
+
+it('管理页拒绝含糊的项目、未知目录和越界目标', async () => {
+  mount(home)
+  const record = { name: 'same', type: 'project', description: 'entry', body: 'original' } as const
+  await store.write(record, 'project', CWD)
+  for (const target of [
+    { scope: 'project', slug: projectKey(CWD), cwd: CWD },
+    { scope: 'user', slug: projectKey(CWD) },
+    { scope: 'project', slug: '--missing--' },
+    { scope: 'project', slug: `--bad--/../${projectKey(CWD)}` },
+    { scope: 'project', slug: '_user' },
+  ]) {
+    expect((await post('memory.write', { ...record, ...target })).status).toBe(400)
+    expect((await post('memory.delete', { name: record.name, ...target })).status).toBe(400)
+  }
+  expect((await store.read('same', 'project', CWD))?.body).toBe('original')
+})
+
 it('会话模式仅可在第一次运行前保存', async () => {
   const cwd = join(base, 'work')
   const id = 'blank-session' as SessionId
