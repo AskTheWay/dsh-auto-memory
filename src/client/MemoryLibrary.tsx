@@ -5,7 +5,6 @@ import { buildMemoryHistory } from '../memory-history.ts'
 import { parseProcedure, PROCEDURE_SECTIONS } from '../procedure.ts'
 import { MemoryHistory } from './MemoryHistory.tsx'
 import { EventTimeline, eventMonthKey } from './EventTimeline.tsx'
-import { PanelDialog } from './PanelDialog.tsx'
 import { INITIAL_EXPANDED_KEY, LIBRARY_STACK_BREAKPOINT, orderProjects, pruneExpanded, toggleExpanded, visibleProject } from './library-groups.ts'
 import type { PluginMemoryLocaleKey } from './locales.ts'
 import {
@@ -103,12 +102,11 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   const [status, setStatus] = useState('all')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [showDetail, setShowDetail] = useState(false)
-  const [indexPreviewKey, setIndexPreviewKey] = useState<string | null>(null)
   const [historyKey, setHistoryKey] = useState<string | null>(null)
   const [bodyResult, setBodyResult] = useState<BodyResult | null>(null)
   const [searchResult, setSearchResult] = useState<SearchResult | null>(null)
   const [readRetry, setReadRetry] = useState(0)
-  const [editing, setEditing] = useState<{ entry: PanelEntry; body: string; cwd: string | undefined } | null>(null)
+  const [editing, setEditing] = useState<{ entry: PanelEntry; body: string } | null>(null)
   const [deleteKey, setDeleteKey] = useState<string | null>(null)
   const [returnFocus, setReturnFocus] = useState(false)
   // Two-panel view state: the single expanded project (accordion, null = all
@@ -143,11 +141,11 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   const filtering = needle.length > 0 || filterCount > 0 || month !== 'all'
   const filter = filtering ? JSON.stringify([needle, scope, kind, status, month]) : ''
   const searchUser = scope === 'all' || scope === 'user'
-  const selectedWorkspace = groups.find(group => scope === `workspace:${group.key}`)
-  const searchCwd = selectedWorkspace?.workspaceCwd
-    ?? (scope === 'all' || scope === 'current' || scope === 'project' ? workspaceCwd : undefined)
-  const searchKey = JSON.stringify([needle, searchUser, searchCwd, revision])
-  const needsSearch = needle.length > 0 && (searchUser || searchCwd !== undefined)
+  const searchProjects = useMemo(() => groups.filter(group => group.scope === 'project'
+    && (scope === 'all' || scope === 'project' || scope === `workspace:${group.key}`))
+    .map(group => group.slug), [groups, scope])
+  const searchKey = JSON.stringify([needle, searchUser, searchProjects, revision])
+  const needsSearch = needle.length > 0 && (searchUser || searchProjects.length > 0)
   const currentSearch = needsSearch && searchResult?.key === searchKey ? searchResult : null
   const searching = needsSearch && currentSearch === null
 
@@ -155,19 +153,19 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
     if (!active || !needsSearch) return
     const request = new AbortController()
     const timer = setTimeout(() => {
-      void search({ query: needle, user: searchUser, cwd: searchCwd }, request.signal)
+      void search({ query: needle, user: searchUser, projects: searchProjects }, request.signal)
         .then(({ hits }) => { if (!request.signal.aborted) setSearchResult({ key: searchKey, hits }) })
         .catch(() => { if (!request.signal.aborted) setSearchResult({ key: searchKey, failed: true }) })
     }, 180)
     return () => { clearTimeout(timer); request.abort() }
-  }, [active, needsSearch, needle, searchUser, searchCwd, searchKey, search])
+  }, [active, needsSearch, needle, searchUser, searchProjects, searchKey, search])
 
   const searchHits = useMemo(() => new Map(currentSearch !== null && 'hits' in currentSearch
     ? currentSearch.hits.map(hit => [JSON.stringify([hit.scope, hit.slug, hit.name]), hit])
     : []), [currentSearch])
 
   const filtered = useMemo(() => groups
-    .filter(group => scope === 'all' || group.scope === scope || (scope === 'current' && group.current)
+    .filter(group => scope === 'all' || group.scope === scope
       || scope === `workspace:${group.key}`)
     .map(group => {
       const projectMatch = needle && groupName(group, workspaceCwd, t).toLowerCase().includes(needle)
@@ -216,23 +214,22 @@ ${memory.name}`.toLowerCase().includes(needle)
   const groupMemories = entry?.group.memories
   const history = useMemo(() => groupMemories !== undefined && name !== undefined ? buildMemoryHistory(groupMemories, name) : null, [groupMemories, name])
   const entryScope = entry?.group.scope
-  const entryCwd = editing !== null ? editing.cwd : entryScope === 'project' && entry?.group.current ? workspaceCwd : undefined
-  const editable = entryScope === 'user' || entryCwd !== undefined
-  const requestKey = `${revision}:${readRetry}:${activeKey ?? ''}:${entryCwd ?? ''}`
+  const entrySlug = entryScope === 'project' ? entry?.group.slug : undefined
+  const requestKey = JSON.stringify([revision, readRetry, activeKey, entrySlug])
   const currentBody = bodyResult?.key === requestKey ? bodyResult : null
   const bodyFailed = currentBody !== null && 'failed' in currentBody
-  const canEdit = editable && currentBody !== null && 'body' in currentBody
+  const canEdit = currentBody !== null && 'body' in currentBody
   const procedure = entry?.memory.procedure && currentBody !== null && 'body' in currentBody
     ? parseProcedure(currentBody.body) : undefined
 
   useEffect(() => {
-    if (!active || !editable || name === undefined || entryScope === undefined) return
+    if (!active || name === undefined || entryScope === undefined) return
     let canceled = false
-    void read({ name, scope: entryScope, cwd: entryCwd })
+    void read({ name, scope: entryScope, slug: entrySlug })
       .then(detail => { if (!canceled) setBodyResult({ key: requestKey, body: detail.body }) })
       .catch(() => { if (!canceled) setBodyResult({ key: requestKey, failed: true }) })
     return () => { canceled = true }
-  }, [active, editable, name, entryScope, entryCwd, requestKey, read])
+  }, [active, name, entryScope, entrySlug, requestKey, read])
 
   useEffect(() => {
     if (target === null || target === lastTarget.current || editing !== null) return
@@ -415,7 +412,7 @@ ${memory.name}`.toLowerCase().includes(needle)
     if (editing !== null || entry === null || currentBody === null || !('body' in currentBody)) return
     setSelectedKey(activeKey)
     setShowDetail(true)
-    setEditing({ entry, body: currentBody.body, cwd: entryCwd })
+    setEditing({ entry, body: currentBody.body })
     setDeleteKey(null)
     setJustSaved(false)
     setDirty(false)
@@ -454,10 +451,10 @@ ${memory.name}`.toLowerCase().includes(needle)
   }
 
   const update = (patch: MemoryPatch, keepBody: boolean): Promise<boolean> => {
-    if (!entry || !editable) return Promise.resolve(false)
+    if (!entry) return Promise.resolve(false)
     setJustSaved(false)
     const { group, memory } = entry
-    const snapshot = { name: memory.name, scope: group.scope, cwd: entryCwd }
+    const snapshot = { name: memory.name, scope: group.scope, slug: entrySlug }
     return act(async () => {
       const body = keepBody ? (await read(snapshot)).body : patch.body ?? ''
       const flags = memory.procedure && patch.status === 'verified' && !keepBody ? {} : { pinned: memory.pinned, disabled: memory.disabled }
@@ -523,10 +520,9 @@ ${memory.name}`.toLowerCase().includes(needle)
             onChange={event => { setScope(event.target.value); resetResults() }}>
             <option value="all">{t('allScopes')}</option>
             <option value="user">{t('userScopeShort')}</option>
-            <option value="current">{t('currentScope')}</option>
             <option value="project">{t('projectScope')}</option>
-            {groups.some(g => g.scope === 'project' && !g.current) && <optgroup label={t('auditWorkspace')}>
-              {groups.filter(g => g.scope === 'project' && !g.current).map(g => <option key={g.key} value={`workspace:${g.key}`}>{groupName(g, workspaceCwd, t)}</option>)}
+            {groups.some(g => g.scope === 'project') && <optgroup label={t('auditWorkspace')}>
+              {groups.filter(g => g.scope === 'project').map(g => <option key={g.key} value={`workspace:${g.key}`}>{groupName(g, workspaceCwd, t)}</option>)}
             </optgroup>}
           </select>
         </label>
@@ -573,15 +569,13 @@ ${memory.name}`.toLowerCase().includes(needle)
             const headId = `dam-project-head-${group.key}`
             const listId = `dam-project-list-${group.key}`
             return <section className="dam-project-group" key={group.key} data-scope={group.scope} data-open={expanded || undefined} role="group" aria-labelledby={headId}>
-              <button type="button" id={headId} className="dam-project-head" data-scope={group.scope === 'user' ? 'user' : group.current ? 'current' : group.scope} aria-expanded={expanded}
+              <button type="button" id={headId} className="dam-project-head" data-scope={group.scope} aria-expanded={expanded}
                 aria-controls={expanded ? listId : undefined} disabled={busy || pending !== null}
                 aria-label={t('projectGroupCount', { name, n: memories.length })} title={group.workspaceCwd ?? name}
                 onClick={() => { toggleProject(group, memories[0]!) }}>
                 <span className="dam-project-chevron"><Icon name="chevron" size={14} /></span>
                 <Icon name={group.scope === 'user' ? 'user' : 'folder'} size={15} />
                 <span className="dam-ellipsize dam-project-name">{name}</span>
-                {group.current && <span className="dam-group-caption">{t('currentBadge')}</span>}
-                {group.scope === 'project' && !group.current && <span className="dam-group-caption">{t('readonlyBadge')}</span>}
                 <span className="dam-project-count">{memories.length}</span>
               </button>
               {expanded && <ul ref={recordsRef} id={listId} className="dam-records">{memories.map(memory => renderRecord(group, memory))}</ul>}
@@ -616,7 +610,7 @@ ${memory.name}`.toLowerCase().includes(needle)
             <div className="dam-mode-toggle" role="group" aria-label={t('viewMode')}>
               <button type="button" className="dam-mode-btn" aria-pressed={editing === null} onClick={requestPreview}>{t('preview')}</button>
               <button ref={editButtonRef} type="button" className="dam-mode-btn" aria-pressed={editing !== null} disabled={!canEdit || editing !== null}
-                title={!editable ? t('projectNeedsSession') : bodyFailed ? t('bodyLoadFailed') : !canEdit ? t('bodyLoading') : undefined} onClick={beginEdit}>{t('edit')}</button>
+                title={bodyFailed ? t('bodyLoadFailed') : !canEdit ? t('bodyLoading') : undefined} onClick={beginEdit}>{t('edit')}</button>
             </div>
             <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy}
               onClick={requestRefresh}><Icon name="refresh" /></button>
@@ -635,17 +629,16 @@ ${memory.name}`.toLowerCase().includes(needle)
             effectiveTimeEditing={effectiveTimeEditing} busy={busy || pending !== null || !active} onDirtyChange={setDirty}
             onCancel={requestPreview} onSave={async patch => { if (await update(patch, false)) { setJustSaved(true); finishEdit() } }} /> : <>
             <section className="dam-body-section"><h3>{t(entry.memory.procedure ? 'procedureLabel' : 'bodyField')}</h3>
-              {!editable ? <p className="dam-note">{t('projectNeedsSession')}</p>
-                : currentBody === null ? <p className="dam-note" role="status">{t('bodyLoading')}</p>
-                  : 'failed' in currentBody ? <p className="dam-note">{t('bodyLoadFailed')}</p>
-                    : procedure === undefined ? <>
-                      {entry.memory.procedure && <p className="dam-danger-text">{t('procedureFormatInvalid')}</p>}
-                      <pre className="dam-body">{currentBody.body || '—'}</pre>
-                    </> : <dl className="dam-procedure-body">
-                      {PROCEDURE_SECTIONS.map(section => <div key={section}>
-                        <dt>{t(procedureLabels[section])}</dt><dd><pre className="dam-body">{procedure[section]}</pre></dd>
-                      </div>)}
-                    </dl>}
+              {currentBody === null ? <p className="dam-note" role="status">{t('bodyLoading')}</p>
+                : 'failed' in currentBody ? <p className="dam-note">{t('bodyLoadFailed')}</p>
+                  : procedure === undefined ? <>
+                    {entry.memory.procedure && <p className="dam-danger-text">{t('procedureFormatInvalid')}</p>}
+                    <pre className="dam-body">{currentBody.body || '—'}</pre>
+                  </> : <dl className="dam-procedure-body">
+                    {PROCEDURE_SECTIONS.map(section => <div key={section}>
+                      <dt>{t(procedureLabels[section])}</dt><dd><pre className="dam-body">{procedure[section]}</pre></dd>
+                    </div>)}
+                  </dl>}
             </section>
 
             <dl className="dam-record-facts">
@@ -657,6 +650,8 @@ ${memory.name}`.toLowerCase().includes(needle)
               {entry.memory.validUntilMs !== undefined && <div><dt>{t('recordValidity')}</dt><dd>{formatDate(entry.memory.validUntilMs)}</dd></div>}
               {entry.memory.validFromMs !== undefined && <div><dt>{t('effectiveTime')}</dt><dd>{formatDate(entry.memory.validFromMs)}</dd></div>}
             </dl>
+            {entry.memory.status === 'superseded' && <button type="button" className="dam-btn" disabled={busy}
+              onClick={() => { void update({ status: 'candidate', supersedes: '' }, true) }}>{t('restoreAction')}</button>}
             {history && (history.versions.length > 1 || history.issues.length > 0 || entry.memory.validFromMs !== undefined) && <>
               <button type="button" className="dam-btn dam-history-button" aria-haspopup="dialog"
                 onClick={() => { setShowDetail(true); setHistoryKey(activeKey) }}>{t('historyTitle')}</button>
@@ -681,44 +676,33 @@ ${memory.name}`.toLowerCase().includes(needle)
               </>}
               {entry.memory.status === 'candidate' && <p className="dam-note">{t(entry.memory.procedure ? 'reviewProcedureHint' : entry.memory.aging ? 'reviewCandidateAging' : 'reviewCandidateHint')}</p>}
               {entry.memory.status === 'disputed' && <p className="dam-note">{t('reviewDisputedHint')}</p>}
-              {editable && entry.memory.status === 'candidate' && <div className="dam-actions">
+              {entry.memory.status === 'candidate' && <div className="dam-actions">
                 <button type="button" className="dam-btn dam-btn-primary" disabled={busy || (entry.memory.procedure && procedure === undefined)}
                   onClick={verify}><Icon name="check" />{t('verifyAction')}</button>
                 <button type="button" className="dam-btn" disabled={busy} onClick={() => { void update({ status: 'disputed' }, true) }}>{t('disputeAction')}</button>
               </div>}
-              {editable && entry.memory.status === 'disputed' && <button type="button" className="dam-btn" disabled={busy}
+              {entry.memory.status === 'disputed' && <button type="button" className="dam-btn" disabled={busy}
                 onClick={() => { void update({ status: 'candidate' }, true) }}>{t('restoreAction')}</button>}
             </section>}
 
             {entry.memory.importedFrom && <p className="dam-note">{t('importedBadge')}</p>}
-            {entry.group.indexText && !editable && <>
-              <button type="button" className="dam-btn dam-index-preview-button" aria-haspopup="dialog"
-                onClick={() => { setShowDetail(true); setIndexPreviewKey(activeKey) }}>{t('indexPreview')}</button>
-              {indexPreviewKey !== null && indexPreviewKey === activeKey && <PanelDialog t={t} title={t('indexPreview')}
-                wide onClose={() => setIndexPreviewKey(null)}>
-                <pre className="dam-body dam-index-preview" tabIndex={0} aria-label={t('indexPreview')}>{entry.group.indexText}</pre>
-              </PanelDialog>}
-            </>}
-
-            {editable && <div className="dam-inspector-actions">
+            <div className="dam-inspector-actions">
               <div className="dam-actions">
                 <button type="button" className="dam-btn" disabled={busy} onClick={() => { void update({ pinned: !entry.memory.pinned }, true) }}>{t(entry.memory.pinned ? 'unpinAction' : 'pinAction')}</button>
                 <button type="button" className="dam-btn" disabled={busy} onClick={() => { void update({ disabled: !entry.memory.disabled }, true) }}>{t(entry.memory.disabled ? 'unmuteAction' : 'muteAction')}</button>
-                {entry.memory.status === 'superseded' && <button type="button" className="dam-btn" disabled={busy}
-                  onClick={() => { void update({ status: 'candidate', supersedes: '' }, true) }}>{t('restoreAction')}</button>}
                 <button type="button" className="dam-btn dam-btn-quiet dam-danger-text" disabled={busy}
                   onClick={() => { setDeleteKey(activeKey) }}>{t('delete')}</button>
               </div>
               {deleteKey !== null && deleteKey === activeKey && <div className="dam-delete-confirm">
                 <p>{t('confirmDelete')}</p><div className="dam-actions">
                   <button type="button" className="dam-btn dam-btn-danger" disabled={busy} onClick={() => {
-                    void act(() => del({ name: entry.memory.name, scope: entry.group.scope, cwd: entryCwd }), t('deleteFailed'))
+                    void act(() => del({ name: entry.memory.name, scope: entry.group.scope, slug: entrySlug }), t('deleteFailed'))
                       .then(success => { if (success) { setSelectedKey(null); back() } })
                   }}>{t('delete')}</button>
                   <button type="button" className="dam-btn" disabled={busy} onClick={() => { setDeleteKey(null) }}>{t('cancel')}</button>
                 </div>
               </div>}
-            </div>}
+            </div>
           </>}
         </>}
       </aside>

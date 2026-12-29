@@ -53,10 +53,10 @@ export interface MemoryFace {
   setWorktreeReference: (sessionId: string, source: string | null) => Promise<Response>
   getSessionMemoryMode: (sessionId: string, signal: AbortSignal) => Promise<SessionMemoryStatus>
   setSessionMemoryMode: (sessionId: string, mode: SessionMemoryMode) => Promise<Response>
-  search: (query: { query: string; user: boolean; cwd?: string }, signal: AbortSignal) => Promise<{ hits: LibrarySearchHit[] }>
-  read: (query: { name: string; scope: string; cwd?: string }) => Promise<{ body: string; pinned: boolean; disabled: boolean }>
-  write: (payload: { cwd?: string; scope: string; name: string; title?: string; description: string; type: string; body: string; pinned?: boolean; disabled?: boolean; status?: string; supersedes?: string; validUntilMs?: number; validFromMs?: number }) => Promise<Response>
-  del: (payload: { cwd?: string; scope: string; name: string }) => Promise<Response>
+  search: (query: { query: string; user: boolean; projects: string[] }, signal: AbortSignal) => Promise<{ hits: LibrarySearchHit[] }>
+  read: (query: { name: string; scope: string; slug?: string }) => Promise<{ body: string; pinned: boolean; disabled: boolean }>
+  write: (payload: { slug?: string; scope: string; name: string; title?: string; description: string; type: string; body: string; pinned?: boolean; disabled?: boolean; status?: string; supersedes?: string; validUntilMs?: number; validFromMs?: number }) => Promise<Response>
+  del: (payload: { slug?: string; scope: string; name: string }) => Promise<Response>
   /** 当前会话工作区的 cwd(项目组操作的定位键;无会话时 undefined)。 */
   currentCwd: () => string | undefined
   /** 0.8.0 导入桥:扫描 Claude Code 记忆(只读预览;0.10.0 起逐条带导入状态)。 */
@@ -145,9 +145,9 @@ function memoryFace(ctx: ClientContext): MemoryFace {
       if (!response.ok) throw new Error(`library.search HTTP ${String(response.status)}`)
       return (await response.json()) as Awaited<ReturnType<MemoryFace['search']>>
     },
-    read: async ({ name, scope, cwd }) => {
+    read: async ({ name, scope, slug }) => {
       const params = new URLSearchParams({ name, scope })
-      if (cwd !== undefined) params.set('cwd', cwd)
+      if (slug !== undefined) params.set('slug', slug)
       const response = await fetch(`${BASE}/memory.read?${params}`)
       // 非 2xx 必须抛错:调用方据此中止编辑/置顶——旧实现把 {error} 当数据,
       // 空 body 整条重写会清空记忆正文(审查确认的 major)

@@ -52,6 +52,7 @@ export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSess
   const [refreshing, setRefreshing] = useState(true)
   const [editing, setEditing] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [indexesOpen, setIndexesOpen] = useState(false)
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const refreshId = useRef(0)
@@ -137,16 +138,13 @@ export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSess
     rootRef.current?.scrollTo({ top: 0 })
   }
 
-  const canRenew = (record: MemoryTarget): boolean => {
-    const entry = find(record)
-    return entry?.group.scope === 'user' || (entry?.group.current === true && data?.workspaceCwd !== undefined)
-  }
+  const canRenew = (record: MemoryTarget): boolean => find(record) !== null
 
   const renew = async (record: MemoryTarget): Promise<void> => {
     const entry = find(record)
-    if (!entry || !canRenew(record)) return
+    if (!entry) return
     const { group, memory } = entry
-    const key = { name: memory.name, scope: group.scope, cwd: group.scope === 'project' ? data?.workspaceCwd : undefined }
+    const key = { name: memory.name, scope: group.scope, slug: group.scope === 'project' ? group.slug : undefined }
     await act(async () => write({ ...key, title: memory.title, description: memory.description, type: memory.type,
       body: (await read(key)).body, pinned: memory.pinned, disabled: memory.disabled, status: memory.status,
       validUntilMs: Date.now() + 90 * 86_400_000,
@@ -166,7 +164,7 @@ export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSess
     }) })
   }
 
-  const queue = data?.groups.filter(group => !group.legacy).flatMap(group => group.memories.filter(memory => memory.status === 'candidate' || memory.status === 'disputed')
+  const queue = data?.groups.flatMap(group => group.memories.filter(memory => memory.status === 'candidate' || memory.status === 'disputed')
     .map(memory => ({ group, memory }))) ?? []
 
   const copy = (): void => {
@@ -216,6 +214,11 @@ export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSess
         {data === null ? refreshing && <p className="dam-note" role="status">{t('loading')}</p> : <>
           <IndexBudget t={t} data={data} />
           <div className="dam-library-utilities">
+            {data.groups.length > 0 && <button type="button" className="dam-btn" aria-haspopup="dialog"
+              onClick={() => setIndexesOpen(true)}>{t('indexPreview')}</button>}
+            {indexesOpen && data.groups.length > 0 && <PanelDialog t={t} title={t('indexPreview')} wide onClose={() => setIndexesOpen(false)}>
+              <IndexContents t={t} groups={data.groups} workspaceCwd={data.workspaceCwd} />
+            </PanelDialog>}
             {data.legacyProject?.state === 'available' && data.workspaceCwd && <LegacyAdoption key={data.workspaceCwd}
               t={t} cwd={data.workspaceCwd} slug={data.legacyProject.slug} disabled={busy || editing} onCopy={copyLegacy} />}
             {data.sessionMemoryModes && <SessionMemoryControl t={t} sessions={referenceSessions}

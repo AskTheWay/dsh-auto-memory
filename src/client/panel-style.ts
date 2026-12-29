@@ -265,11 +265,9 @@ export const PANEL_CSS = `
 .dam-project-chevron { display: inline-flex; color: var(--dam-muted); }
 .dam-project-head[aria-expanded="true"] .dam-project-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: no-preference) { .dam-project-chevron { transition: transform 120ms ease; } }
-.dam-project-head[data-scope="current"] > svg { color: var(--dam-green); }
 .dam-project-head[data-scope="user"] > svg { color: var(--dam-plum); }
 .dam-project-name { flex: 1; font-weight: 600; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .dam-project-count { min-width: 2ch; color: var(--dam-muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: end; }
-.dam-group-caption { max-width: 38%; white-space: normal; overflow-wrap: anywhere; color: var(--dam-muted); font-size: 11px; }
 .dam-shell :is(.dam-project-head, .dam-record):focus-visible { outline-offset: -2px; }
 .dam-records { background: var(--dam-surface); scrollbar-width: thin; }
 @container dam-library (width > 600px) {
@@ -424,7 +422,6 @@ export const PANEL_CSS = `
 .dam-index-body { display: grid; gap: 9px; }
 .dam-index-body > button { justify-self: start; }
 .dam-index-preview { padding: 10px; background: var(--dam-soft); border-radius: 6px; max-block-size: min(54dvh, 600px); overflow: auto; }
-.dam-index-preview-button { margin-top: 8px; }
 .dam-history-button { margin: 0 0 12px; }
 .dam-history-date { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .dam-history-date input { min-height: 34px; max-width: 100%; padding: 4px 7px; border: 1px solid var(--dam-line-strong); border-radius: 6px; background: var(--dam-surface); color: var(--dam-ink); }

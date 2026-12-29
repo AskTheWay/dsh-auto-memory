@@ -29,8 +29,16 @@ it('活动面板区分没有运行记录、零候选和重要度过滤', () => {
 it.each(['/', '/dsh/'])('面板的读写请求遵循宿主文档基址 %s', async prefix => {
   const base = new URL(prefix, 'https://host.test')
   const requests: Array<{ pathname: string; method: string }> = []
+  const target = { scope: 'project', slug: '--other--', name: 'path-test' }
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    requests.push({ pathname: new URL(path, base).pathname, method: init?.method ?? 'GET' })
+    const url = new URL(path, base)
+    requests.push({ pathname: url.pathname, method: init?.method ?? 'GET' })
+    if (url.pathname.endsWith('/memory.read')) expect(Object.fromEntries(url.searchParams)).toEqual(target)
+    if (url.pathname.endsWith('/memory.write') || url.pathname.endsWith('/memory.delete')) {
+      const payload = JSON.parse(String(init?.body))
+      expect(payload).toMatchObject(target)
+      expect(payload).not.toHaveProperty('cwd')
+    }
     return Response.json({ groups: [] })
   }))
 
@@ -47,11 +55,15 @@ it.each(['/', '/dsh/'])('面板的读写请求遵循宿主文档基址 %s', asyn
   apply(context)
   expect(api).toBeDefined()
   await api!.list()
-  await api!.write({ name: 'path-test', type: 'project', description: 'Path test', scope: 'project', body: 'content' })
+  await api!.read(target)
+  await api!.write({ ...target, type: 'project', description: 'Path test', body: 'content' })
+  await api!.del(target)
   await api!.extractNow('test-session')
   expect(requests).toEqual([
     { pathname: `${prefix}api/auto-memory/groups.list`, method: 'GET' },
+    { pathname: `${prefix}api/auto-memory/memory.read`, method: 'GET' },
     { pathname: `${prefix}api/auto-memory/memory.write`, method: 'POST' },
+    { pathname: `${prefix}api/auto-memory/memory.delete`, method: 'POST' },
     { pathname: `${prefix}api/auto-memory/consolidation.run`, method: 'POST' },
   ])
 })

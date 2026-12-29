@@ -50,6 +50,11 @@ export function projectKey(cwd: string): string {
   return `--${hint}~p2~${hash}--`
 }
 
+/** 列表与条目接口只接受记忆根目录的直接子目录，兼容两代项目名称。 */
+export function isMemoryGroupSlug(slug: string): boolean {
+  return typeof slug === 'string' && /^--[^/\\:\0]+--$/.test(slug)
+}
+
 export function isProjectKey(slug: string): boolean {
   return /^--[a-z0-9._~\-]{1,64}~p2~[a-f0-9]{64}--$/i.test(slug)
 }
@@ -576,6 +581,8 @@ function writeLegacyClaim(dir: string, claim: LegacyClaim): Promise<void> {
   return writeFileAtomic(join(dir, LEGACY_CLAIM_FILE), JSON.stringify(claim) + '\n', { mode: 0o600, dirMode: 0o700 })
 }
 
+type StoreTarget = string | { slug: string }
+
 export class MemoryStore {
   constructor(rootDir: string, options?: { staleAfterDays?: number }) {
     this.rootDir = rootDir
@@ -642,7 +649,7 @@ export class MemoryStore {
           await writeFileAtomic(file, raw, { mode: 0o600, dirMode: 0o700 })
           result.copied++
         }
-        await this.rebuildIndex('project', cwd)
+        await this.rebuildIndex('project', destination)
         await writeLegacyClaim(source, { target, complete: true, result })
         return result
       })
@@ -710,9 +717,25 @@ export class MemoryStore {
     return records.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   }
 
+  /** 管理页按已有分组定位，旧版目录可没有工作区路径。 */
+  private async resolveDirectory(scope: MemoryScope, target?: StoreTarget): Promise<string> {
+    if (target === undefined || typeof target === 'string') return this.dir(scope, target)
+    const { slug } = target
+    if (scope !== 'project' || !isMemoryGroupSlug(slug)) {
+      throw new Error('invalid project group')
+    }
+    const dir = join(this.rootDir, slug)
+    if (!(await fsp.lstat(dir).catch(() => null))?.isDirectory()) throw new Error('project group unavailable')
+    return dir
+  }
+
+  async listProjectGroup(slug: string, signal?: AbortSignal): Promise<MemoryRecord[]> {
+    return this.listDirectory(await this.resolveDirectory('project', { slug }), 'project', signal)
+  }
+
   /** 读单条记忆;不存在/为 symlink/畸形返回 null。 */
-  async read(name: string, scope: MemoryScope, cwd?: string): Promise<MemoryRecord | null> {
-    return this.readDirectory(this.dir(scope, cwd), name, scope)
+  async read(name: string, scope: MemoryScope, target?: StoreTarget): Promise<MemoryRecord | null> {
+    return this.readDirectory(await this.resolveDirectory(scope, target), name, scope)
   }
 
   private async readDirectory(dir: string, name: string, scope: MemoryScope): Promise<MemoryRecord | null> {
@@ -741,19 +764,21 @@ export class MemoryStore {
    * 锁对象是索引文件:同一 workspace 的写/删串行化,跨进程安全;
    * 孤儿锁(Ctrl+C/崩溃残留)自动回收(见 withLockRecovery)。
    */
-  async write(record: MemoryWriteInput, scope: MemoryScope, cwd?: string): Promise<MemoryRecord | null> {
-    const dir = this.dir(scope, cwd)
+  async write(record: MemoryWriteInput, scope: MemoryScope, target?: StoreTarget): Promise<MemoryRecord | null> {
+    const dir = await this.resolveDirectory(scope, target)
+    const existingGroup = typeof target === 'object'
     const file = join(dir, `${record.name}.md`)
-    // withFileLock 要求父目录已存在,先建目录再取锁
-    await fsp.mkdir(dir, { recursive: true, mode: 0o700 })
+    if (!existingGroup) await fsp.mkdir(dir, { recursive: true, mode: 0o700 })
     let written: MemoryRecord | undefined
     await withLockRecovery(join(dir, INDEX_FILENAME), async () => {
-      if (scope === 'project' && cwd !== undefined) await saveProjectCwd(dir, cwd)
+      if (scope === 'project' && typeof target === 'string') await saveProjectCwd(dir, target)
+      if (existingGroup && isSymlink(file)) throw new Error('invalid memory file')
       // 锁内读旧记录拿生命周期基线(created/读取计数跨更新保留)
       const existing = parseMemory(
         await fsp.readFile(file, 'utf8').catch(() => ''),
         scope,
       )
+      if (existingGroup && existing === null) throw new Error('memory no longer exists')
       // onlyIfAbsent(导入桥):同名判定下沉锁内,杜绝锁外快照的 TOCTOU
       // (导入期间并发写入的同名记忆会被覆盖);命中即放弃本次写入,返回 null
       // 固化候选显式带 status(sanitize 恒带 candidate)不允许复活 superseded
@@ -892,7 +917,7 @@ export class MemoryStore {
       else next.keywords = keywords
       written = next
       await writeFileAtomic(file, serializeMemory(next), { mode: 0o600, dirMode: 0o700 })
-      await this.rebuildIndex(scope, cwd)
+      await this.rebuildIndex(scope, dir)
     })
     // onlyIfAbsent 命中(锁内提前 return)时 written 未赋值 → null 表示未写入
     return written ?? null
@@ -922,7 +947,7 @@ export class MemoryStore {
           lastReadMs: Date.now(),
         }
         await writeFileAtomic(file, serializeMemory(touched), { mode: 0o600, dirMode: 0o700 })
-        if (visibilityWillChange) await this.rebuildIndex(scope, cwd)
+        if (visibilityWillChange) await this.rebuildIndex(scope, dir)
       })
     } catch {
       // 计数失败静默:索引/读取不受影响
@@ -975,14 +1000,14 @@ export class MemoryStore {
     if (!dirExists) return
     await withLockRecovery(join(dir, INDEX_FILENAME), async () => {
       if (scope === 'project' && cwd !== undefined) await saveProjectCwd(dir, cwd)
-      await this.rebuildIndex(scope, cwd)
+      await this.rebuildIndex(scope, dir)
     })
       .catch(() => {}) // 刷新失败不阻塞任何路径
   }
 
   /** 删除单条并重建索引;不存在/目录消失返回 false。 */
-  async delete(name: string, scope: MemoryScope, cwd?: string): Promise<boolean> {
-    const dir = this.dir(scope, cwd)
+  async delete(name: string, scope: MemoryScope, target?: StoreTarget): Promise<boolean> {
+    const dir = await this.resolveDirectory(scope, target)
     const file = join(dir, `${normalizeName(name)}.md`)
     let removed = false
     try {
@@ -994,7 +1019,7 @@ export class MemoryStore {
           return
         }
         removed = true
-        await this.rebuildIndex(scope, cwd)
+        await this.rebuildIndex(scope, dir)
       })
     } catch (error) {
       // 目录在 stat 与取锁之间被外部删除:归一化为"无记忆可删"
@@ -1029,7 +1054,7 @@ export class MemoryStore {
           return
         }
         removed = true
-        await this.rebuildIndex(scope, cwd)
+        await this.rebuildIndex(scope, dir)
       })
     } catch (error) {
       if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false
@@ -1048,9 +1073,8 @@ export class MemoryStore {
    *  1.6.0:过期(validUntil)同款隐藏;且内容不变时跳过落盘(幂等写)——会话启动
    *  的无条件刷新不再产生 mtime 抖动,注入读到的索引字节稳定(KV 前缀缓存不因
    *  空刷新断裂;审查确认的竞态修复)。 */
-  private async rebuildIndex(scope: MemoryScope, cwd?: string): Promise<void> {
-    const dir = this.dir(scope, cwd)
-    const records = await this.list(scope, cwd)
+  private async rebuildIndex(scope: MemoryScope, dir: string): Promise<void> {
+    const records = await this.listDirectory(dir, scope)
     const now = Date.now()
     const visible = records.filter(record =>
       !isStale(record, this.staleAfterDays, now)

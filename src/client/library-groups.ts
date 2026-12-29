@@ -6,7 +6,6 @@ export function orderProjects<T extends { group: PanelGroup }>(
 ): T[] {
   return [...rows].sort((a, b) => Number(b.group.scope === 'user') - Number(a.group.scope === 'user')
     || Number(b.group.key === preferred) - Number(a.group.key === preferred)
-    || Number(b.group.current === true) - Number(a.group.current === true)
     || name(a.group).localeCompare(name(b.group)))
 }
 

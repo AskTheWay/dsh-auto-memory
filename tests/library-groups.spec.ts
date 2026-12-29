@@ -22,18 +22,18 @@ describe('orderProjects', () => {
   it('keeps user memory above a preferred search result without changing which project opens', () => {
     const rows = [project('a', 'Alpha'), current('c', 'Current'), user('u', 'User'), project('z', 'Zeta')]
     const keys = (preferred: string) => orderProjects(rows, g => g.slug, preferred).map(row => row.group.key)
-    expect(keys('z')).toEqual(['u', 'z', 'c', 'a'])
-    expect(keys('u')).toEqual(['u', 'c', 'a', 'z'])
-    expect(keys('absent')).toEqual(['u', 'c', 'a', 'z'])
+    expect(keys('z')).toEqual(['u', 'z', 'a', 'c'])
+    expect(keys('u')).toEqual(['u', 'a', 'c', 'z'])
+    expect(keys('absent')).toEqual(['u', 'a', 'c', 'z'])
     expect(visibleProject(keys('z'), null, 'query', null, 'z')).toBe('z')
     expect(visibleProject(keys('z'), 'z', 'query', { filter: 'query', key: 'a' }, 'z')).toBe('a')
     expect(visibleProject(keys('z'), null, 'query', { filter: 'query', key: null }, 'z')).toBeNull()
     expect(visibleProject(keys('absent'), null, 'query', null, 'absent')).toBe('u')
   })
 
-  it('pins user memory above the current project and sorts remaining projects by name', () => {
+  it('pins user memory and orders every project by name regardless of the active session', () => {
     const rows = [project('z', 'Zeta'), user('u1', 'User one'), project('a', 'Alpha'), current('c', 'Current'), user('u2', 'User two')]
-    expect(order(rows)).toEqual(['u1', 'u2', 'c', 'a', 'z'])
+    expect(order(rows)).toEqual(['u1', 'u2', 'a', 'c', 'z'])
   })
 
   it('orders the remaining projects with locale-aware name comparison', () => {
