@@ -66,6 +66,7 @@ export interface PanelMemory {
   status?: MemoryStatus
   /** #19 谱系:本条被哪条记忆取代(仅 superseded 态;面板跳转后继)。 */
   supersededBy?: string
+  supersededMs?: number
   /** #19 谱系:本条取代了哪条旧记忆(徽章 tooltip 展示)。 */
   supersedes?: string
   /** 证据链(固化产物附带;面板验证决策的依据)。 */
@@ -164,6 +165,7 @@ async function readGroup(
       ...(record.validFrom !== undefined ? { validFromMs: record.validFrom } : {}),
       ...(record.status !== undefined ? { status: record.status } : {}),
       ...(record.importance !== undefined ? { importance: record.importance } : {}),
+      ...(record.supersededMs !== undefined ? { supersededMs: record.supersededMs } : {}),
       ...(record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),
       ...(record.supersedes !== undefined ? { supersedes: record.supersedes } : {}),
       ...(record.evidence !== undefined ? { evidence: record.evidence } : {}),

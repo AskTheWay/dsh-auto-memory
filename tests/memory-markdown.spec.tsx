@@ -1,5 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { SuccessorLink } from '../src/client/MemoryLibrary.tsx'
+import { zh } from '../src/client/locales.ts'
 import { MemoryMarkdown } from '../src/client/MemoryMarkdown.tsx'
 
 const render = (source: string) => renderToStaticMarkup(<MemoryMarkdown source={source} t={key => key} />)
@@ -39,4 +41,19 @@ describe('记忆正文预览', () => {
   it('空正文保留占位符', () => {
     expect(render('   ')).toContain('—')
   })
+})
+
+it('旧记忆显示取代日期并跳到同组的后继版本', () => {
+  const base = { description: '部署超时', type: 'project', pinned: false, disabled: false,
+    stale: false, expired: false, aging: false, reads: 0, bytes: 1 }
+  const memory = { ...base, name: 'timeout', status: 'superseded', supersededBy: 'timeout-v2',
+    supersededMs: Date.parse('2026-12-01T00:00:00Z') }
+  const successor = { ...base, name: 'timeout-v2', supersedes: memory.name }
+  const group = { key: 'project', slug: 'project', scope: 'project', indexBytes: 0, memories: [memory, successor] }
+  const onLocate = vi.fn()
+  const button = SuccessorLink({ entry: { group, memory }, disabled: false, onLocate,
+    t: (_key, params) => zh.historyReplacedBy.replace('{name}', String(params?.name)) })
+  expect(renderToStaticMarkup(button)).toContain('⟳ 已被 timeout-v2 取代 (2026-12-01)')
+  button!.props.onClick()
+  expect(onLocate).toHaveBeenCalledWith(successor)
 })

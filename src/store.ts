@@ -196,7 +196,7 @@ export function parseMemory(raw: string, scope: MemoryScope): MemoryRecord | nul
   try {
     const fm = parseFrontmatter(raw)
     if (!fm) return null
-    const { name, description, type, title, created, updated, lastRead, reads, legacyReads, legacyLastRead, pinned, importance, disabled, origin, status, evidence, supersededBy, supersedes, validFrom, validUntil, keywords, procedure, event, occurredOn } = fm.data
+    const { name, description, type, title, created, updated, lastRead, reads, legacyReads, legacyLastRead, pinned, importance, disabled, origin, status, evidence, supersededBy, supersededMs, supersedes, validFrom, validUntil, keywords, procedure, event, occurredOn } = fm.data
     if (typeof name !== 'string' || typeof description !== 'string' || description.trim().length === 0) return null
     const parsedType = type === undefined ? 'reference' : asMemoryType(String(type))
     const asMs = (value: unknown): number | undefined =>
@@ -243,6 +243,7 @@ export function parseMemory(raw: string, scope: MemoryScope): MemoryRecord | nul
       ...(asImportance(importance) !== undefined ? { importance: asImportance(importance) } : {}),
       ...(parsedStatus !== undefined ? { status: parsedStatus } : {}),
       ...(parsedEvidence !== undefined ? { evidence: parsedEvidence } : {}),
+      ...(asMs(supersededMs) !== undefined ? { supersededMs: asMs(supersededMs) } : {}),
       ...(asLineage(supersededBy) !== undefined ? { supersededBy: asLineage(supersededBy)! } : {}),
       ...(asLineage(supersedes) !== undefined ? { supersedes: asLineage(supersedes)! } : {}),
       ...(isMemoryTimestamp(validFrom) ? { validFrom } : {}),
@@ -277,6 +278,7 @@ export function serializeMemory(record: Omit<MemoryRecord, 'scope'>): string {
     ...(record.status !== undefined ? { status: record.status } : {}),
     ...(record.evidence !== undefined ? { evidence: { sessionId: record.evidence.sessionId, quote: record.evidence.quote } } : {}),
     // #19 演化谱系(扁平两个 string;与 status 同款条件落盘)
+    ...(record.supersededMs !== undefined ? { supersededMs: record.supersededMs } : {}),
     ...(record.supersededBy !== undefined ? { supersededBy: record.supersededBy } : {}),
     ...(record.supersedes !== undefined ? { supersedes: record.supersedes } : {}),
     ...(isMemoryTimestamp(record.validFrom) ? { validFrom: record.validFrom } : {}),
@@ -908,6 +910,9 @@ export class MemoryStore {
         ...(record.legacyLastReadMs !== undefined ? { legacyLastReadMs: record.legacyLastReadMs } : {}),
         scope,
       }
+      if (supersededBy === undefined) delete next.supersededMs
+      else if (existing?.supersededBy === supersededBy) next.supersededMs = existing.supersededMs ?? existing.updatedMs
+      else next.supersededMs = next.updatedMs
       if (validUntil === undefined) delete next.validUntil // 哨兵 0/显式清除:键不落盘
       else next.validUntil = validUntil
       if (validFrom === undefined) delete next.validFrom

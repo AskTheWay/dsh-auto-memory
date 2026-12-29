@@ -79,6 +79,7 @@ export interface MemoryRecord {
   evidence?: MemoryEvidence
   /** #19 演化谱系:本条(旧)被哪条记忆取代(值=新记忆 name;仅 status='superseded' 有意义)。 */
   supersededBy?: string
+  supersededMs?: number
   /** #19 演化谱系:本条(新)取代了哪条旧记忆(值=旧记忆 name;固化矛盾检测写入)。 */
   supersedes?: string
   /** 由用户确认的事实生效时间(epoch ms)，独立于文件创建/更新时间。 */

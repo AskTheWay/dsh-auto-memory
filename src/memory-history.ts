@@ -117,3 +117,10 @@ export function resolveMemoryAt<T extends TimedVersion>(history: MemoryHistory<T
   if (version.status === 'disputed') return { state: 'disputed' }
   return { state: 'available', version, from: version.validFrom!, ...(Number.isFinite(until) ? { until } : {}) }
 }
+
+export function supersessionDate(record: { supersededMs?: number; updatedMs?: number }): string | undefined {
+  const timestamp = record.supersededMs ?? record.updatedMs
+  if (timestamp === undefined) return undefined
+  const date = new Date(timestamp)
+  return Number.isFinite(date.getTime()) ? date.toISOString().split('T')[0] : undefined
+}

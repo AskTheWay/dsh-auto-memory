@@ -294,10 +294,15 @@ it('固化时在原记忆作用域保存新版本，禁用用户记忆后只匹�
     await run('change-timeout', { ...old, body: '部署超时为 45 秒。', scope: 'user' })
     const history = buildMemoryHistory(await store.list('project', cwd), name)
     expect(history).toMatchObject({ latest: 'deploy-timeout-v2', issues: [], versions: [
-      { name, status: 'superseded', body: '部署超时为 30 秒。' },
-      { name: 'deploy-timeout-v2', status: 'candidate', body: '部署超时为 45 秒。' },
+      { name, status: 'superseded', supersededBy: 'deploy-timeout-v2', body: '部署超时为 30 秒。' },
+      { name: 'deploy-timeout-v2', status: 'candidate', supersedes: name, body: '部署超时为 45 秒。' },
     ] })
     expect(await store.list('user')).toEqual([])
+
+    const refined = '部署超时为 45 秒，适用于生产环境。'
+    await run('clarify-timeout', { ...old, name: 'deploy-timeout-v2', body: refined, scope: 'project' })
+    expect(await store.list('project', cwd)).toHaveLength(2)
+    expect(await store.read('deploy-timeout-v2', 'project', cwd)).toMatchObject({ body: refined, supersedes: name })
 
     const privateName = 'user-only-policy'
     await store.write({ ...old, name: privateName, description: '用户配置', body: '用户配置为 10 秒。' }, 'user')

@@ -25,6 +25,7 @@ export interface PanelMemory {
   validFromMs?: number
   status?: string
   supersededBy?: string
+  supersededMs?: number
   supersedes?: string
   /** Importance weight; higher values rank the memory higher in recall. */
   importance?: number
