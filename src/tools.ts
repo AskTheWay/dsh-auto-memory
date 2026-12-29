@@ -69,7 +69,34 @@ function optionalString(value: string | undefined): string | undefined {
   return typeof value === 'string' && value.trim() === '' ? undefined : value
 }
 
-/** 注册记忆工具。 */
+type MemoryTool = Parameters<Context['tools']['register']>[0]
+type SessionMode = (session: Session | undefined) => SessionMemoryMode
+
+interface MemoryToolRegistry {
+  register(tool: MemoryTool, options?: { when: (context: { agent: { session: Session } }) => boolean }): void
+  include?(source: {
+    get(name: string, scope?: object): MemoryTool | undefined
+    getAll(scope?: object): readonly MemoryTool[]
+  }): void
+}
+
+function registerForSession(registry: MemoryToolRegistry, tools: MemoryTool[], mode?: SessionMode): void {
+  if (mode && registry.include) {
+    // DSH 0.4 queries the source for each viewing agent, including after a mode change.
+    // Unscoped queries enumerate the definitions for registry composition.
+    const byName = new Map(tools.map(tool => [tool.name, tool]))
+    const visible = (scope?: object) => mode((scope as { session?: Session } | undefined)?.session) !== 'off'
+    registry.include({
+      get: (name, scope) => visible(scope) ? byName.get(name) : undefined,
+      getAll: scope => visible(scope) ? tools : [],
+    })
+    return
+  }
+  for (const tool of tools) {
+    registry.register(tool, mode && { when: ({ agent }) => mode(agent.session) !== 'off' })
+  }
+}
+
 /** 注册记忆工具。enableUserScope/maxBytes 传**可变配置对象**(1.4.0 设置中心热切换;读时求值)。 */
 export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { enableUserScope: boolean, maxBytes: number, maxBodyChars?: number }, options: {
   worktrees?: WorktreeReferences
@@ -110,19 +137,13 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     }
     return { user, scopes }
   }
-  const register = (definition: Parameters<typeof ctx.tools.register>[0]): void => {
-    ctx.tools.register(definition, options.sessionMode === undefined ? undefined : {
-      when: ({ agent }) => options.sessionMode?.(agent.session) !== 'off',
-    })
-  }
-
   /** 需要 project 作用域时可信赖的会话 cwd;缺失即拒绝(与官方 tool-todo 同语义)。 */
   const requireCwd = (cwd: string | undefined): string => {
     if (cwd === undefined) throw new Error('this memory tool requires an owning agent session (no session cwd to resolve the project scope)')
     return cwd
   }
 
-  register(defineTool({
+  const write = defineTool({
     name: 'memory_write',
     description: 'Write or update one persistent memory (a fact that should survive across sessions). '
       + 'Reuse an existing name to UPDATE that memory instead of creating a near-duplicate. '
@@ -251,9 +272,9 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       }
     },
     presentCall: args => ({ card: 'generic', title: `Memory write: ${String(args.name)}`, kind: 'other', rawInput: args }),
-  }))
+  })
 
-  register(defineTool({
+  const read = defineTool({
     name: 'memory_read',
     description: 'Read one persistent memory by name (full body, with one level of [[name]] cross-links resolved). '
       + 'Includes saved source evidence when available. Search the injected memory index for the name first.',
@@ -455,9 +476,9 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     },
     isConcurrencySafe: () => true,
     presentCall: args => ({ card: 'generic', title: `Memory read: ${String(args.name)}`, kind: 'other', rawInput: args }),
-  }))
+  })
 
-  register(defineTool({
+  const list = defineTool({
     name: 'memory_list',
     description: 'List persistent memories (name, description, type, scope). Use before writing to avoid duplicates.',
     parameters: {
@@ -514,9 +535,9 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     },
     isConcurrencySafe: () => true,
     presentCall: () => ({ card: 'generic', title: 'Memory list', kind: 'other', rawInput: null }),
-  }))
+  })
 
-  register(defineTool({
+  const search = defineTool({
     name: 'memory_search',
     description: 'Search persistent memories by words, aliases, or technical identifiers (CJK-aware). Search the current project and user memory for local facts. Use cross_project when the user names another project or when useful examples are missing locally. Cross-project findings are experience from their source workspace. Verify current-workspace facts locally. Use memory_read with the result’s name, scope and project ID, and with at or includeHistory for historical versions. For totals over tracked occurrences, search the topic with eventOnly and optional date bounds. Read each matching event before aggregating; search results are capped, so use narrower date ranges if the cap is reached.',
     parameters: {
@@ -619,9 +640,9 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     },
     isConcurrencySafe: () => true,
     presentCall: () => ({ card: 'generic', title: 'Memory search', kind: 'other', rawInput: null }),
-  }))
+  })
 
-  register(defineTool({
+  const remove = defineTool({
     name: 'memory_delete',
     description: 'Delete one persistent memory by name. Use when a memory turned out wrong or obsolete.',
     parameters: {
@@ -652,9 +673,9 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       throw new Error(`memory not found: ${JSON.stringify(name)}`)
     },
     presentCall: args => ({ card: 'generic', title: `Memory delete: ${String(args.name)}`, kind: 'other', rawInput: args }),
-  }))
+  })
 
-  register(defineTool({
+  const prune = defineTool({
     name: 'memory_prune',
     description: 'List (dry-run, default) or delete memories not updated within olderThanDays. '
       + 'Use to keep the store healthy: propose a dry-run first, show the candidates to the user, '
@@ -733,9 +754,9 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       }
     },
     presentCall: args => ({ card: 'generic', title: `Memory prune: ${String(args.olderThanDays)}d`, kind: 'other', rawInput: args }),
-  }))
+  })
 
-  register(defineTool({
+  const clear = defineTool({
     name: 'memory_delete_all',
     description: 'Delete ALL memories in a scope (or both). Destructive — requires confirm=true and '
       + 'an explicit statement from the user that they want everything forgotten.',
@@ -778,7 +799,9 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       return { scopes: results }
     },
     presentCall: args => ({ card: 'generic', title: `Memory delete-all${args.scope === undefined ? '' : ` (${String(args.scope)})`}`, kind: 'other', rawInput: args }),
-  }))
+  })
+
+  registerForSession(ctx.tools, [write, read, list, search, remove, prune, clear], options.sessionMode)
 
   // 破坏性操作的硬闸(审查 major 修复:模型自证 confirm 可被注入伪造):
   // tools/pre-execute 返回 ask → 交由 dsh 审批服务向用户弹确认(allowed-once 才执行,
