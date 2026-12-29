@@ -5,10 +5,9 @@
  */
 
 import type { ReactNode } from 'react'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 
-export function MemoryPanelIcon(_props: PropsRuntime<'sidebar.panellist'>): ReactNode {
+export function MemoryPanelIcon(): ReactNode {
   return (
     <svg
       aria-hidden

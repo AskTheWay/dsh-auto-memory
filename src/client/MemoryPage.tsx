@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { withWorkspaceTitles } from './workspace-names.ts'
 import type { MemoryFace } from './index.ts'
+import { MemoryPanelIcon } from './MemoryPanelIcon.tsx'
 import { ClaudeImport } from './ClaudeImport.tsx'
 import { ConsolidationDetails, MemoryActivity } from './MemoryActivity.tsx'
 import type { ConsolidationRun } from '../audit.ts'
@@ -52,7 +53,6 @@ export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSess
   const [refreshing, setRefreshing] = useState(true)
   const [editing, setEditing] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
-  const [indexesOpen, setIndexesOpen] = useState(false)
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const refreshId = useRef(0)
@@ -175,33 +175,33 @@ export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSess
   return <div className="dam-root" ref={rootRef}>
     <div className="dam-shell">
       <header className="dam-header">
-        <h1>{t('title')}</h1>
+        <div className="dam-brand"><span className="dam-brand-icon"><MemoryPanelIcon /></span><h1>{t('title')}</h1></div>
+        <nav className="dam-tabs" role="tablist" aria-label={t('panel')}>
+          {tabs.map(([key, label], index) => <button key={key} type="button" className="dam-tab" id={`dam-tab-${key}`} role="tab"
+            aria-selected={tab === key} aria-controls={`dam-pane-${key}`} tabIndex={tab === key ? 0 : -1}
+            onClick={() => { setNotice(null); setTab(key) }} onKeyDown={event => {
+              const length = tabs.length
+              const next = event.key === 'ArrowRight' ? (index + 1) % length : event.key === 'ArrowLeft' ? (index + length - 1) % length
+                : event.key === 'Home' ? 0 : event.key === 'End' ? length - 1 : null
+              if (next === null) return
+              event.preventDefault()
+              const nextTab = tabs[next]![0]
+              setNotice(null)
+              setTab(nextTab)
+              document.getElementById(`dam-tab-${nextTab}`)?.focus()
+            }}>
+            {t(label)}{key === 'maintenance' && queue.length > 0 && <span className="dam-tab-count">{queue.length}</span>}
+          </button>)}
+        </nav>
         <div className="dam-header-actions">
           <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy || refreshing || editing}
             onClick={() => { setNotice(null); void load() }}><Icon name="refresh" /></button>
-          <button type="button" className="dam-btn dam-btn-quiet" title={t('exportTip')} disabled={busy} onClick={copy}><Icon name="upload" size={15} />{t('exportShort')}</button>
-          <button type="button" className="dam-btn" disabled={busy || editing} onClick={() => { setImportOpen(true) }}>
+          <button type="button" className="dam-btn dam-btn-quiet" title={t('exportTip')} disabled={busy} onClick={copy}><Icon name="copy" size={15} />{t('exportShort')}</button>
+          <button type="button" className="dam-btn dam-btn-primary" disabled={busy || editing} onClick={() => { setImportOpen(true) }}>
             <Icon name="download" size={15} />{t('importShort')}{data !== null && data.importCount > 0 && <span className="dam-action-count" title={t('importHint', { n: data.importCount })}>{data.importCount}</span>}
           </button>
         </div>
       </header>
-      <nav className="dam-tabs" role="tablist" aria-label={t('panel')}>
-        {tabs.map(([key, label], index) => <button key={key} type="button" className="dam-tab" id={`dam-tab-${key}`} role="tab"
-          aria-selected={tab === key} aria-controls={`dam-pane-${key}`} tabIndex={tab === key ? 0 : -1}
-          onClick={() => { setNotice(null); setTab(key) }} onKeyDown={event => {
-            const length = tabs.length
-            const next = event.key === 'ArrowRight' ? (index + 1) % length : event.key === 'ArrowLeft' ? (index + length - 1) % length
-              : event.key === 'Home' ? 0 : event.key === 'End' ? length - 1 : null
-            if (next === null) return
-            event.preventDefault()
-            const nextTab = tabs[next]![0]
-            setNotice(null)
-            setTab(nextTab)
-            document.getElementById(`dam-tab-${nextTab}`)?.focus()
-          }}>
-          {t(label)}{key === 'maintenance' && queue.length > 0 && <span className="dam-tab-count">{queue.length}</span>}
-        </button>)}
-      </nav>
 
       {notice && <div className="dam-notice" role={notice.error ? 'alert' : 'status'} data-error={notice.error ? 'true' : undefined}>
         <span>{notice.text}</span><button type="button" className="dam-icon-btn" aria-label={t('dismissAction')} onClick={() => { setNotice(null) }}><Icon name="close" size={14} /></button>
@@ -212,33 +212,20 @@ export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSess
 
       <section className="dam-pane" id="dam-pane-library" aria-labelledby="dam-tab-library" role="tabpanel" hidden={tab !== 'library'}>
         {data === null ? refreshing && <p className="dam-note" role="status">{t('loading')}</p> : <>
-          <IndexBudget t={t} data={data} />
-          <div className="dam-library-utilities">
-            {data.groups.length > 0 && <button type="button" className="dam-btn" aria-haspopup="dialog"
-              onClick={() => setIndexesOpen(true)}>{t('indexPreview')}</button>}
-            {indexesOpen && data.groups.length > 0 && <PanelDialog t={t} title={t('indexPreview')} wide onClose={() => setIndexesOpen(false)}>
-              <IndexContents t={t} groups={data.groups} workspaceCwd={data.workspaceCwd} />
-            </PanelDialog>}
-            {data.legacyProject?.state === 'available' && data.workspaceCwd && <LegacyAdoption key={data.workspaceCwd}
-              t={t} cwd={data.workspaceCwd} slug={data.legacyProject.slug} disabled={busy || editing} onCopy={copyLegacy} />}
-            {data.sessionMemoryModes && <SessionMemoryControl t={t} sessions={referenceSessions}
-              getMode={getSessionMemoryMode} setMode={setSessionMemoryMode} />}
-            {data.worktreeReferences && <WorktreeReference t={t} sessions={referenceSessions()}
-              getWorktreeReference={getWorktreeReference} setWorktreeReference={setWorktreeReference} />}
-          </div>
+          {data.legacyProject?.state === 'available' && data.workspaceCwd && <LegacyAdoption key={data.workspaceCwd}
+            t={t} cwd={data.workspaceCwd} slug={data.legacyProject.slug} disabled={busy || editing} onCopy={copyLegacy} />}
           {data.legacyProject?.state === 'claimed' && <p className="dam-note">{t('legacyClaimed')}</p>}
           <MemoryLibrary t={t} groups={data.groups} workspaceCwd={data.workspaceCwd} revision={data.revision} active={tab === 'library'} busy={busy} target={target}
-            effectiveTimeEditing={data.effectiveTimeEditing}
+            indexUsage={<IndexBudget t={t} data={data} />} effectiveTimeEditing={data.effectiveTimeEditing}
             search={search} read={read} write={write} del={del} act={act} onImport={() => { if (!editing && !busy) setImportOpen(true) }} onEditing={setEditing} onRefresh={load} />
         </>}
       </section>
 
       <section className="dam-pane" id="dam-pane-activity" aria-labelledby="dam-tab-activity" role="tabpanel" hidden={tab !== 'activity'}>
-        {stats?.manualConsolidation && <ManualExtraction t={t} sessions={tab === 'activity' ? referenceSessions() : []}
-          extractNow={extractNow} refresh={load} />}
         {stats === null ? <p className="dam-note" role="status">{t(refreshing ? 'loading' : 'actionUnavailable')}</p>
           : <MemoryActivity t={t} stats={stats} groups={data?.groups ?? []} budget={data?.budget ?? 0} active={tab === 'activity'}
-            loadWorkspace={auditStats} onLocate={locate} canLocate={target => find(target) !== null} />}
+            extraction={stats.manualConsolidation && <ManualExtraction t={t} sessions={tab === 'activity' ? referenceSessions() : []}
+              extractNow={extractNow} refresh={load} />} loadWorkspace={auditStats} onLocate={locate} canLocate={target => find(target) !== null} />}
       </section>
 
       <section className="dam-pane" id="dam-pane-maintenance" aria-labelledby="dam-tab-maintenance" role="tabpanel" hidden={tab !== 'maintenance'}>
@@ -248,6 +235,13 @@ export function MemoryPage({ t, workspaceNames, list, adoptLegacy, referenceSess
       </section>
 
       <section className="dam-pane" id="dam-pane-settings" aria-labelledby="dam-tab-settings" role="tabpanel" hidden={tab !== 'settings'}>
+        {(data?.sessionMemoryModes || data?.worktreeReferences) && <div className="dam-workspace-tools">
+          <h2>{t('workspaceTools')}</h2>
+          {data.sessionMemoryModes && <SessionMemoryControl t={t} sessions={referenceSessions}
+            getMode={getSessionMemoryMode} setMode={setSessionMemoryMode} />}
+          {data.worktreeReferences && <WorktreeReference t={t} sessions={referenceSessions()}
+            getWorktreeReference={getWorktreeReference} setWorktreeReference={setWorktreeReference} />}
+        </div>}
         {settings === null ? <p className="dam-note" role="status">{t(refreshing ? 'loading' : 'actionUnavailable')}</p>
           : <MemorySettings t={t} settings={settings} busy={busy} configSet={configSet} act={act} />}
       </section>
@@ -268,6 +262,7 @@ function ManualExtraction({ t, sessions, extractNow, refresh }: {
   extractNow: MemoryFace['extractNow']
   refresh: () => Promise<void>
 }): ReactNode {
+  const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState('')
   const [result, setResult] = useState<{ run: ConsolidationRun } | { error: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -297,23 +292,27 @@ function ManualExtraction({ t, sessions, extractNow, refresh }: {
       setBusy(false)
     }
   }
-  return <section className="dam-surface">
-    <header className="dam-section-head"><h2>{t('extractManual')}</h2></header>
-    <p className="dam-note">{t('extractHint')}</p>
-    <div className="dam-actions">
-      <label htmlFor="dam-extract-session">{t('auditSession')}</label>
-      <select id="dam-extract-session" className="dam-select" value={sessionId} disabled={busy}
-        onChange={event => { setSelected(event.target.value); setResult(null) }}>
-        <option value="">{t('extractSelect')}</option>
-        {sessions.map(session => <option key={session.id} value={session.id}>{session.title || session.id} · {session.cwd}</option>)}
-      </select>
-      <button className="dam-btn dam-btn-primary" type="button" disabled={!sessionId || busy} onClick={() => { void run() }}>
-        {t(busy ? 'extractRunning' : 'extractManual')}
-      </button>
-    </div>
-    {result && ('run' in result ? <div role="status"><ConsolidationDetails run={result.run} enabled t={t} /></div>
-      : <p className="dam-note" role="alert">{result.error}</p>)}
-  </section>
+  return <>
+    <button type="button" className="dam-btn" aria-haspopup="dialog" onClick={() => setOpen(true)}>{t(busy ? 'extractRunning' : 'extractManual')}</button>
+    {open && <PanelDialog t={t} title={t('extractManual')} onClose={() => setOpen(false)}>
+      <div className="dam-extract-form">
+        <p className="dam-note">{t('extractHint')}</p>
+        <div className="dam-actions">
+          <label htmlFor="dam-extract-session">{t('auditSession')}</label>
+          <select id="dam-extract-session" className="dam-select" value={sessionId} disabled={busy}
+            onChange={event => { setSelected(event.target.value); setResult(null) }}>
+            <option value="">{t('extractSelect')}</option>
+            {sessions.map(session => <option key={session.id} value={session.id}>{session.title || session.id} · {session.cwd}</option>)}
+          </select>
+          <button className="dam-btn dam-btn-primary" type="button" disabled={!sessionId || busy} onClick={() => { void run() }}>
+            {t(busy ? 'extractRunning' : 'extractManual')}
+          </button>
+        </div>
+        {result && ('run' in result ? <div role="status"><ConsolidationDetails run={result.run} enabled t={t} /></div>
+          : <p className="dam-note" role="alert">{result.error}</p>)}
+      </div>
+    </PanelDialog>}
+  </>
 }
 
 function IndexBudget({ t, data }: { t: Translate; data: LibraryData }): ReactNode {
@@ -327,21 +326,25 @@ function IndexBudget({ t, data }: { t: Translate; data: LibraryData }): ReactNod
   const contentPct = Math.min(100 - fixedPct, size * 100 / budget)
 
   return <>
-    <button type="button" className="dam-index-usage" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-      <span className="dam-index-label">{t('indexEstimate')}</span>
-      <span className="dam-index-meter" aria-hidden="true" data-over={over > 0 ? 'true' : undefined}>
-        <i style={{ width: `${contentPct}%` }} /><i style={{ width: `${fixedPct}%` }} />
-      </span>
-      <span className="dam-index-size">{formatBytes(size + fixed)} / {formatBytes(data.budget)}</span>
+    <button type="button" className="dam-index-usage" title={t('indexEstimate')} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <span className="dam-index-label">{t('indexPreview')}</span>
+      {size > 0 && <>
+        <span className="dam-index-meter" aria-hidden="true" data-over={over > 0 ? 'true' : undefined}>
+          <i style={{ width: `${contentPct}%` }} /><i style={{ width: `${fixedPct}%` }} />
+        </span>
+        <span className="dam-index-size">{formatBytes(size + fixed)} / {formatBytes(data.budget)}</span>
+      </>}
       <Icon name="chevron" size={14} />
     </button>
-    {open && <PanelDialog t={t} title={t('indexEstimate')} wide onClose={() => setOpen(false)}>
+    {open && <PanelDialog t={t} title={t('indexPreview')} wide onClose={() => setOpen(false)}>
       <div className="dam-index-body">
+        <h3>{t('indexEstimate')} · {formatBytes(size + fixed)} / {formatBytes(data.budget)}</h3>
         <p className="dam-note">{t('indexNote')}</p>
         {groups.length === 0 && <p className="dam-note">{t('indexNoRows')}</p>}
         {over > 0 && <p className="dam-danger-text">{t('overBudget', { bytes: formatBytes(over) })}</p>}
         {fixed > 0 && <p className="dam-note">{t('fixedAllowance')} {formatBytes(fixed)}</p>}
-        {groups.length > 0 && <IndexContents t={t} groups={groups} workspaceCwd={data.workspaceCwd} />}
+        {groups.length > 0 && <ul className="dam-index-scopes">{groups.map(group => <li key={group.key}>{groupName(group, data.workspaceCwd, t)} · {formatBytes(group.indexBytes)}</li>)}</ul>}
+        {data.groups.length > 0 && <IndexContents t={t} groups={data.groups} workspaceCwd={data.workspaceCwd} />}
       </div>
     </PanelDialog>}
   </>

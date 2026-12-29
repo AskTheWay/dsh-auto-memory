@@ -6,7 +6,7 @@ import { formatBytes, formatDate, groupName, workspaceName, type AuditEntry, typ
 
 type Navigation = { onLocate: (target: MemoryTarget) => void; canLocate: (target: MemoryTarget) => boolean }
 type ViewProps = Navigation & { t: Translate; stats: AuditStats; groups: PanelGroup[]; budget: number; active: boolean }
-type ActivityProps = ViewProps & { loadWorkspace: MemoryFace['auditStats'] }
+type ActivityProps = ViewProps & { extraction: ReactNode; loadWorkspace: MemoryFace['auditStats'] }
 type SortKey = 'injected' | 'truncated' | 'shown' | 'reads'
 type WorkspaceResult = { cwd: string; source: AuditStats; data: AuditStats | null }
 
@@ -53,7 +53,7 @@ function projectRows(timeline: AuditEntry[]): ProjectAudit[] {
   })).sort((a, b) => b.injections - a.injections || b.lastTs - a.lastTs)
 }
 
-export function MemoryActivity({ t, stats, active, loadWorkspace, ...view }: ActivityProps): ReactNode {
+export function MemoryActivity({ t, stats, active, loadWorkspace, extraction, ...view }: ActivityProps): ReactNode {
   const [chosenWorkspace, setWorkspace] = useState('')
   const [result, setResult] = useState<WorkspaceResult | null>(null)
   const [retry, setRetry] = useState(0)
@@ -72,12 +72,15 @@ export function MemoryActivity({ t, stats, active, loadWorkspace, ...view }: Act
   }, [active, workspace, stats, retry, loadWorkspace])
 
   return <>
-    {workspaces.length > 0 && <div className="dam-audit-toolbar">
-      <label htmlFor="dam-audit-workspace">{t('auditWorkspace')}</label>
-      <select id="dam-audit-workspace" className="dam-select" value={workspace} onChange={event => setWorkspace(event.target.value)}>
-        <option value="">{t('projectScope')}</option>
-        {workspaces.map(cwd => <option key={cwd} value={cwd}>{cwd === 'unknown' ? t('auditUnknownWorkspace') : cwd}</option>)}
-      </select>
+    {(workspaces.length > 0 || extraction) && <div className="dam-audit-toolbar">
+      {workspaces.length > 0 && <>
+        <label htmlFor="dam-audit-workspace">{t('auditWorkspace')}</label>
+        <select id="dam-audit-workspace" className="dam-select" value={workspace} onChange={event => setWorkspace(event.target.value)}>
+          <option value="">{t('projectScope')}</option>
+          {workspaces.map(cwd => <option key={cwd} value={cwd}>{cwd === 'unknown' ? t('auditUnknownWorkspace') : cwd}</option>)}
+        </select>
+      </>}
+      {extraction}
     </div>}
     {selected ? <ActivityView key={workspace} t={t} stats={selected} active={active} {...view} />
       : current?.data === null ? <div className="dam-actions" role="alert"><p className="dam-note">{t('actionUnavailable')}</p>

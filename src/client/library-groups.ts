@@ -17,16 +17,13 @@ export function toggleExpanded(current: string | null, key: string): string | nu
   return current === key ? null : key
 }
 
-/** The accordion starts with every project folded. */
-export const INITIAL_EXPANDED_KEY: string | null = null
-
 /** Search and filters have a temporary accordion, independent of browsing. */
 export function visibleProject(
-  keys: readonly string[], expanded: string | null, filter: string,
+  keys: readonly string[], expanded: string | null | undefined, filter: string,
   override: { filter: string; key: string | null } | null,
   preferred: string | null = null,
 ): string | null {
-  if (!filter) return pruneExpanded(expanded, keys)
+  if (!filter) return expanded === undefined ? keys[0] ?? null : pruneExpanded(expanded, keys)
   if (override?.filter === filter) {
     if (override.key === null || keys.includes(override.key)) return override.key
   }

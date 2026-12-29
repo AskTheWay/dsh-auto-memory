@@ -6,7 +6,7 @@ import { parseProcedure, PROCEDURE_SECTIONS } from '../procedure.ts'
 import { MemoryHistory } from './MemoryHistory.tsx'
 import { MemoryMarkdown } from './MemoryMarkdown.tsx'
 import { EventTimeline, eventMonthKey } from './EventTimeline.tsx'
-import { INITIAL_EXPANDED_KEY, LIBRARY_STACK_BREAKPOINT, orderProjects, pruneExpanded, toggleExpanded, visibleProject } from './library-groups.ts'
+import { LIBRARY_STACK_BREAKPOINT, orderProjects, pruneExpanded, toggleExpanded, visibleProject } from './library-groups.ts'
 import type { PluginMemoryLocaleKey } from './locales.ts'
 import {
   cancelDiscard, confirmDiscard, requestDiscard, type DiscardOutcome,
@@ -43,6 +43,7 @@ interface LibraryProps {
   write: MemoryFace['write']
   del: MemoryFace['del']
   act: (request: () => Promise<Response>, failure?: string) => Promise<boolean>
+  indexUsage: ReactNode
   onImport: () => void
   onEditing: (editing: boolean) => void
   onRefresh: () => void
@@ -94,7 +95,7 @@ function LibraryFilters({ t, count, disabled, onClear, children }: {
   </div>
 }
 
-export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTimeEditing, active, busy, target, search, read, write, del, act, onImport, onEditing, onRefresh }: LibraryProps): ReactNode {
+export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTimeEditing, active, busy, target, search, read, write, del, act, indexUsage, onImport, onEditing, onRefresh }: LibraryProps): ReactNode {
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState('all')
   const [kind, setKind] = useState('all')
@@ -113,7 +114,7 @@ export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTime
   // Two-panel view state: the single expanded project (accordion, null = all
   // collapsed), editor dirty flag, a transient saved badge, and a pending
   // destructive action awaiting inline confirmation.
-  const [expandedKey, setExpandedKey] = useState<string | null>(INITIAL_EXPANDED_KEY)
+  const [expandedKey, setExpandedKey] = useState<string | null>()
   const [filteredExpansion, setFilteredExpansion] = useState<{ filter: string; key: string | null } | null>(null)
   const [searchProject, setSearchProject] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -192,7 +193,7 @@ ${memory.name}`.toLowerCase().includes(needle)
   const projectRows = useMemo(() => orderProjects(results, group => groupName(group, workspaceCwd, t), searchProject),
     [results, workspaceCwd, t, searchProject])
   const openProject = visibleProject(projectRows.map(row => row.group.key), expandedKey, filter, filteredExpansion, searchProject)
-  useEffect(() => { setExpandedKey(prev => pruneExpanded(prev, groups.map(group => group.key))) }, [groups])
+  useEffect(() => { setExpandedKey(prev => prev === undefined ? undefined : pruneExpanded(prev, groups.map(group => group.key))) }, [groups])
   // Keep temporary search navigation separate from the original list position.
   useLayoutEffect(() => {
     const previous = beforeSearch.current
@@ -489,23 +490,26 @@ ${memory.name}`.toLowerCase().includes(needle)
     const summary = hit === undefined ? memory.description : `${t(hit.field === 'body' ? 'searchHitBody' : 'searchHitKeyword')} · ${hit.excerpt}`
     return <li key={key}><button type="button" className="dam-record" id={`dam-record-${key}`} data-kind={memory.type} aria-current={key === activeKey ? 'true' : undefined}
       disabled={busy || pending !== null} title={entryTitle(memory)} onClick={() => { selectRecord(group, memory) }}>
-      <span className="dam-record-main">
-        <span className="dam-record-title">
-          <span className="dam-ellipsize" title={entryTitle(memory)}>{entryTitle(memory)}</span>{memory.pinned && <Icon name="pin" size={13} />}
-        </span>
-        <span className="dam-record-summary"><span className="dam-ellipsize" title={summary}>{summary}</span></span>
+      <span className="dam-record-title">
+        <span className="dam-ellipsize" title={entryTitle(memory)}>{entryTitle(memory)}</span>{memory.pinned && <Icon name="pin" size={13} />}
       </span>
-      <span className="dam-record-meta">
+      <MemoryStatus memory={memory} t={t} />
+      <span className="dam-record-summary">
         <span className="dam-record-kind">{memory.event ? memory.occurredOn ?? t('eventUnknownDate') : memory.procedure ? t('procedureLabel') : memoryTypeLabel(memory.type, t)}</span>
-        <MemoryStatus memory={memory} t={t} />
+        <span className="dam-ellipsize" title={summary}>{summary}</span>
       </span>
     </button></li>
   }
 
-  return total === 0 ? <div className="dam-empty">
+  if (total === 0) return <div className="dam-empty">
     <h2>{t('emptyTitle')}</h2><p>{t('emptyLibrary')}</p>
-    <button type="button" className="dam-btn" onClick={onImport}>{t('importBtn')}</button>
-  </div> : <div className="dam-library">
+    <div className="dam-actions">
+      <button type="button" className="dam-btn" disabled={busy} onClick={onImport}>{t('importBtn')}</button>
+      {indexUsage}
+    </div>
+  </div>
+
+  return <div className="dam-library">
     <div className="dam-library-tools">
       <div className="dam-search">
         <Icon name="search" size={16} />
@@ -544,6 +548,7 @@ ${memory.name}`.toLowerCase().includes(needle)
           </select>
         </label>
       </LibraryFilters>
+      {indexUsage}
     </div>
     {needle && <p className="dam-note dam-search-status">{t(searching ? 'searchingBodies'
       : currentSearch !== null && 'failed' in currentSearch ? 'searchBodyFailed'
@@ -613,9 +618,24 @@ ${memory.name}`.toLowerCase().includes(needle)
               <button ref={editButtonRef} type="button" className="dam-mode-btn" aria-pressed={editing !== null} disabled={!canEdit || editing !== null}
                 title={bodyFailed ? t('bodyLoadFailed') : !canEdit ? t('bodyLoading') : undefined} onClick={beginEdit}>{t('edit')}</button>
             </div>
+            {editing === null && <div className="dam-actions">
+              <button type="button" className="dam-btn" disabled={busy} onClick={() => { void update({ pinned: !entry.memory.pinned }, true) }}>{t(entry.memory.pinned ? 'unpinAction' : 'pinAction')}</button>
+              <button type="button" className="dam-btn" disabled={busy} onClick={() => { void update({ disabled: !entry.memory.disabled }, true) }}>{t(entry.memory.disabled ? 'unmuteAction' : 'muteAction')}</button>
+              <button type="button" className="dam-btn dam-btn-quiet dam-danger-text" disabled={busy}
+                onClick={() => { setDeleteKey(activeKey) }}>{t('delete')}</button>
+            </div>}
             <button type="button" className="dam-icon-btn" title={t('refresh')} aria-label={t('refresh')} disabled={busy}
               onClick={requestRefresh}><Icon name="refresh" /></button>
           </div>
+          {deleteKey !== null && deleteKey === activeKey && <div className="dam-delete-confirm">
+            <p>{t('confirmDelete')}</p><div className="dam-actions">
+              <button type="button" className="dam-btn dam-btn-danger" disabled={busy} onClick={() => {
+                void act(() => del({ name: entry.memory.name, scope: entry.group.scope, slug: entrySlug }), t('deleteFailed'))
+                  .then(success => { if (success) { setSelectedKey(null); back() } })
+              }}>{t('delete')}</button>
+              <button type="button" className="dam-btn" disabled={busy} onClick={() => { setDeleteKey(null) }}>{t('cancel')}</button>
+            </div>
+          </div>}
           {pending !== null && <div className="dam-notice dam-discard-confirm" role="alertdialog" aria-labelledby="dam-discard-message">
             <span id="dam-discard-message">{t('confirmDiscard')}</span><div className="dam-actions">
               <button type="button" className="dam-btn dam-btn-danger" disabled={busy} onClick={confirmPending}>{t('discardAction')}</button>
@@ -629,7 +649,7 @@ ${memory.name}`.toLowerCase().includes(needle)
           {editing !== null ? <MemoryEditor key={activeKey} t={t} memory={editing.entry.memory} body={editing.body}
             effectiveTimeEditing={effectiveTimeEditing} busy={busy || pending !== null || !active} onDirtyChange={setDirty}
             onCancel={requestPreview} onSave={async patch => { if (await update(patch, false)) { setJustSaved(true); finishEdit() } }} /> : <>
-            <section className="dam-body-section"><h3>{t(entry.memory.procedure ? 'procedureLabel' : 'bodyField')}</h3>
+            <section className="dam-body-section" aria-label={t(entry.memory.procedure ? 'procedureLabel' : 'bodyField')}>
               {currentBody === null ? <p className="dam-note" role="status">{t('bodyLoading')}</p>
                 : 'failed' in currentBody ? <p className="dam-note">{t('bodyLoadFailed')}</p>
                   : procedure === undefined ? <>
@@ -642,15 +662,6 @@ ${memory.name}`.toLowerCase().includes(needle)
                   </dl>}
             </section>
 
-            <dl className="dam-record-facts">
-              {entry.memory.event && <div><dt>{t('eventOccurredOn')}</dt><dd>{entry.memory.occurredOn
-                ? <time dateTime={entry.memory.occurredOn}>{entry.memory.occurredOn}</time> : t('eventUnknownDate')}</dd></div>}
-              <div><dt>{t('memoryReads')}</dt><dd>{entry.memory.reads}</dd></div>
-              {(entry.memory.legacyReads ?? 0) > 0 && <div><dt>{t('memoryLegacyReads')}</dt><dd>{entry.memory.legacyReads}</dd></div>}
-              {entry.memory.indexed !== undefined && <div><dt>{t('diskIndex')}</dt><dd>{t(entry.memory.indexed ? 'indexIncluded' : 'indexExcluded')}</dd></div>}
-              {entry.memory.validUntilMs !== undefined && <div><dt>{t('recordValidity')}</dt><dd>{formatDate(entry.memory.validUntilMs)}</dd></div>}
-              {entry.memory.validFromMs !== undefined && <div><dt>{t('effectiveTime')}</dt><dd>{formatDate(entry.memory.validFromMs)}</dd></div>}
-            </dl>
             {entry.memory.status === 'superseded' && <button type="button" className="dam-btn" disabled={busy}
               onClick={() => { void update({ status: 'candidate', supersedes: '' }, true) }}>{t('restoreAction')}</button>}
             {history && (history.versions.length > 1 || history.issues.length > 0 || entry.memory.validFromMs !== undefined) && <>
@@ -686,24 +697,18 @@ ${memory.name}`.toLowerCase().includes(needle)
                 onClick={() => { void update({ status: 'candidate' }, true) }}>{t('restoreAction')}</button>}
             </section>}
 
+            <details className="dam-metadata" key={activeKey}><summary>{t('recordMetadata')}</summary>
+              <dl className="dam-record-facts">
+                {entry.memory.event && <div><dt>{t('eventOccurredOn')}</dt><dd>{entry.memory.occurredOn
+                  ? <time dateTime={entry.memory.occurredOn}>{entry.memory.occurredOn}</time> : t('eventUnknownDate')}</dd></div>}
+                <div><dt>{t('memoryReads')}</dt><dd>{entry.memory.reads}</dd></div>
+                {(entry.memory.legacyReads ?? 0) > 0 && <div><dt>{t('memoryLegacyReads')}</dt><dd>{entry.memory.legacyReads}</dd></div>}
+                {entry.memory.indexed !== undefined && <div><dt>{t('diskIndex')}</dt><dd>{t(entry.memory.indexed ? 'indexIncluded' : 'indexExcluded')}</dd></div>}
+                {entry.memory.validUntilMs !== undefined && <div><dt>{t('recordValidity')}</dt><dd>{formatDate(entry.memory.validUntilMs)}</dd></div>}
+                {entry.memory.validFromMs !== undefined && <div><dt>{t('effectiveTime')}</dt><dd>{formatDate(entry.memory.validFromMs)}</dd></div>}
+              </dl>
+            </details>
             {entry.memory.importedFrom && <p className="dam-note">{t('importedBadge')}</p>}
-            <div className="dam-inspector-actions">
-              <div className="dam-actions">
-                <button type="button" className="dam-btn" disabled={busy} onClick={() => { void update({ pinned: !entry.memory.pinned }, true) }}>{t(entry.memory.pinned ? 'unpinAction' : 'pinAction')}</button>
-                <button type="button" className="dam-btn" disabled={busy} onClick={() => { void update({ disabled: !entry.memory.disabled }, true) }}>{t(entry.memory.disabled ? 'unmuteAction' : 'muteAction')}</button>
-                <button type="button" className="dam-btn dam-btn-quiet dam-danger-text" disabled={busy}
-                  onClick={() => { setDeleteKey(activeKey) }}>{t('delete')}</button>
-              </div>
-              {deleteKey !== null && deleteKey === activeKey && <div className="dam-delete-confirm">
-                <p>{t('confirmDelete')}</p><div className="dam-actions">
-                  <button type="button" className="dam-btn dam-btn-danger" disabled={busy} onClick={() => {
-                    void act(() => del({ name: entry.memory.name, scope: entry.group.scope, slug: entrySlug }), t('deleteFailed'))
-                      .then(success => { if (success) { setSelectedKey(null); back() } })
-                  }}>{t('delete')}</button>
-                  <button type="button" className="dam-btn" disabled={busy} onClick={() => { setDeleteKey(null) }}>{t('cancel')}</button>
-                </div>
-              </div>}
-            </div>
           </>}
         </>}
       </aside>

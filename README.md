@@ -8,6 +8,16 @@
 
 [English](README.md) | [中文](README.zh.md) | [Русский](README.ru.md)
 
+![How dsh-auto-memory writes Markdown memories, rebuilds the index, injects it and recalls it in a later session](imgs/memory-overview-en.png)
+
+| Library | Injection log |
+| --- | --- |
+| [![Project list alongside the selected reading layout specification](imgs/memory-library-zh.jpg)](imgs/memory-library-zh.jpg) | [![Four sample injections with the budget and memories loaded for the selected session](imgs/memory-activity-zh.jpg)](imgs/memory-activity-zh.jpg) |
+| **Review** | **Settings** |
+| [![A disputed record and a candidate procedure in the review queue](imgs/memory-maintenance-zh.jpg)](imgs/memory-maintenance-zh.jpg) | [![Session controls, worktree references, injection budget and automatic consolidation](imgs/memory-settings-zh.jpg)](imgs/memory-settings-zh.jpg) |
+
+These screenshots show v1.15.0 in Chinese with two fictional projects, Atlas Reader and Paper Bookshop. Select an image to view it at full size.
+
 > ### Your dsh agent forgets everything you tell it. Every. Single. Session.
 > **Fix it with one command.** Claude Code-style persistent memory for
 > [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — native,
@@ -20,8 +30,6 @@ dsh plugin --profile web add dsh-auto-memory
 Say *"Remember: I'm a Python backend engineer preparing for interviews"* today —
 open a brand-new session tomorrow, ask *"what do you know about me?"*, and it
 **remembers**.
-
-![Memory Library with event timeline and source evidence](imgs/img-1.png)
 
 ---
 
@@ -116,21 +124,21 @@ Saving or merging a body over the configured limit fails without changing existi
 
 ## The memory panel
 
+v1.14.1 in English · [Library](imgs/img-1.png) · [Injection log](imgs/image-2.png)
+
 The whole memory system has one home in the dsh Web UI: user-scope and
 project-scope groups, per-memory read counts and trust badges, pin / disable /
 edit / delete, injection statistics (per memory and per project, with budget
 truncation boards), the health board, and the Claude Code import/export
 bridges.
 
-The library searches body text and keywords in user memory and the current workspace. Record details show whether the file is listed in the current index. The activity tab filters by workspace and shows the budget and snapshot phase for each recorded injection, as well as the most recent automatic consolidation result.
+The library searches body text and keywords in user memory and the current workspace. Record details show whether the file is listed in the current index. The **Injection log** tab filters by workspace and shows the budget and snapshot phase for each recorded injection, as well as the most recent consolidation result.
 
-If nothing was saved, check **Activity → Latest consolidation**. It shows which session ran, whether the model returned candidates, and how many fell below that run's importance threshold. Automatic consolidation runs at session end, not after every reply. Use **Activity → Extract now** on an open, idle session to process the conversation buffered by this DSH process without quitting. Manual extraction uses the session model, even if automatic consolidation is off (then it only has buffered user input), and won't resend the same batch after a successful run.
-
-![Injection log with budget chart and the latest consolidation](imgs/image-2.png)
+If nothing was saved, check **Injection log → Latest consolidation**. It shows which session ran, whether the model returned candidates, and how many fell below that run's importance threshold. Automatic consolidation runs at session end, not after every reply. Use **Injection log → Extract now** on an open, idle session to process the conversation buffered by this DSH process without quitting. Manual extraction uses the session model, even if automatic consolidation is off (then it only has buffered user input), and won't resend the same batch after a successful run.
 
 ### Session memory and worktree references
 
-In **Memory Library → Session memory**, select a blank DSH session before sending its first message, choose a mode, and save.
+In **Settings → Sessions and workspaces → Session memory**, select a blank DSH session before sending its first message, choose a mode, and save.
 
 | Mode | Access |
 | --- | --- |
@@ -138,7 +146,7 @@ In **Memory Library → Session memory**, select a blank DSH session before send
 | Workspace only | Limit injection, memory tools, and consolidation to the current workspace. |
 | Disable memory | Turn off this plugin’s injection, memory tools, and automatic consolidation for the session. |
 
-To reuse memory from another local worktree of the same Git repository, open **Memory Library → Same-repo worktree**. Choose an open session in the receiving workspace, select the source worktree, and choose **Save link**. The one-way link is saved for the receiving workspace. In default mode, ask the Agent to search that worktree; it can read the source records on demand. The linked workspace stays separate from automatic injection and ordinary search.
+To reuse memory from another local worktree of the same Git repository, open **Settings → Sessions and workspaces → Same-repo worktree**. Choose an open session in the receiving workspace, select the source worktree, and choose **Save link**. The one-way link is saved for the receiving workspace. In default mode, ask the Agent to search that worktree; it can read the source records on demand. The linked workspace stays separate from automatic injection and ordinary search.
 
 A different repository can still be consulted explicitly in default mode. For example, ask “Search project A for deployment rollback experience.” The Agent can call `memory_search({ query: "deployment rollback", scope: "cross_project", project: "project-a" })` and read the result using the returned project ID. Both reference paths are read-only.
 

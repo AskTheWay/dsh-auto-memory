@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PanelGroup } from '../src/client/panel-model.tsx'
 import {
-  INITIAL_EXPANDED_KEY, LIBRARY_STACK_BREAKPOINT, orderProjects, pruneExpanded, toggleExpanded, visibleProject,
+  LIBRARY_STACK_BREAKPOINT, orderProjects, pruneExpanded, toggleExpanded, visibleProject,
 } from '../src/client/library-groups.ts'
 
 function group(key: string, overrides: Partial<PanelGroup> = {}): PanelGroup {
@@ -56,10 +56,6 @@ describe('orderProjects', () => {
 })
 
 describe('toggleExpanded', () => {
-  it('starts with every project collapsed', () => {
-    expect(INITIAL_EXPANDED_KEY).toBeNull()
-  })
-
   it('opens a project from the collapsed state', () => {
     expect(toggleExpanded(null, 'a')).toBe('a')
   })
@@ -73,7 +69,7 @@ describe('toggleExpanded', () => {
   })
 
   it('never keeps two projects open at once', () => {
-    let state: string | null = INITIAL_EXPANDED_KEY
+    let state: string | null = null
     for (const key of ['a', 'b', 'c', 'd']) {
       state = toggleExpanded(state, key)
       expect(state).toBe(key)
@@ -84,8 +80,13 @@ describe('toggleExpanded', () => {
 
 describe('visibleProject', () => {
   const projects = ['alpha', 'beta']
-  it('starts folded and restores the browsing selection after clearing a search', () => {
+  it('opens the first available project until the reader chooses or collapses one', () => {
+    expect(visibleProject([], undefined, '', null)).toBeNull()
+    expect(visibleProject(projects, undefined, '', null)).toBe('alpha')
     expect(visibleProject(projects, null, '', null)).toBeNull()
+  })
+
+  it('restores the browsing selection after clearing a search', () => {
     expect(visibleProject(['beta'], 'alpha', 'query', null)).toBe('beta')
     expect(visibleProject(projects, 'alpha', '', { filter: 'query', key: 'beta' })).toBe('alpha')
   })

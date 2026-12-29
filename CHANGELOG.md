@@ -8,6 +8,22 @@ page (generated from this file at publish time).
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-29
+
+### Added
+
+- Support DSH 0.4.0-rc.1 alongside the existing 0.1 and 0.2 hosts. On DSH 0.4, tool discovery, tool execution and prompt injection respect the receiving session's memory mode.
+- Browse project memories in a two-column library with Markdown previews, body and keyword search across workspaces, and editing with unsaved-change confirmation (#38). Narrow screens open the selected record in a separate view.
+- Run `scripts/seed-demo-memories.mjs` from a source checkout to populate two fictional projects and four sample index loads.
+
+### Changed
+
+- Group search, filters and index preview in the library toolbar. Keep record actions beside the preview and put session memory and worktree controls together in Settings.
+
+### Fixed
+
+- Treat blank optional string arguments to memory tools as omitted (#36).
+
 ## [1.14.1] - 2026-12-23
 
 ### Added
