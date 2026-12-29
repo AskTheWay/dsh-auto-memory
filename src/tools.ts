@@ -64,6 +64,11 @@ function parseExplicitScope(raw: string | undefined): MemoryScope | undefined {
   throw new Error(`invalid scope: ${JSON.stringify(raw)} (expected 'project' or 'user')`)
 }
 
+/** 部分模型会把未使用的可选字符串参数显式填成 ""/纯空格;视同省略,非空值原样保留校验。 */
+function optionalString(value: string | undefined): string | undefined {
+  return typeof value === 'string' && value.trim() === '' ? undefined : value
+}
+
 /** 注册记忆工具。 */
 /** 注册记忆工具。enableUserScope/maxBytes 传**可变配置对象**(1.4.0 设置中心热切换;读时求值)。 */
 export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { enableUserScope: boolean, maxBytes: number, maxBodyChars?: number }, options: {
@@ -255,10 +260,10 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
     parameters: {
       name: { type: 'string', required: true, description: 'Memory name from the index (kebab-case)' },
       scope: { type: 'string', enum: ['project', 'user', 'cross_project', 'worktree'], description: 'Default searches user then project. Use cross_project together with project to read an example from another workspace, or worktree for the linked worktree.' },
-      project: { type: 'string', description: 'With scope cross_project, specify the result’s source project ID, or an exact workspace path or unique project name.' },
+      project: { type: 'string', description: 'With scope cross_project, specify the result’s source project ID, or an exact workspace path or unique project name. Omit or pass an empty string when not needed; for the current project omit project.' },
       includeSourceContext: { type: 'boolean', description: 'Look up a brief window around the saved quote in its source session within the current workspace' },
       includeHistory: { type: 'boolean', description: 'Show saved versions in the same scope and any broken or conflicting version links. Use this to compare versions or find what replaced a historical record.' },
-      at: { type: 'string', description: 'Read the version effective at this past timestamp, such as 2026-11-23T14:30:00+08:00. Requires effective times confirmed in the Memory Library.' },
+      at: { type: 'string', description: 'Read the version effective at this past timestamp, such as 2026-11-23T14:30:00+08:00. Requires effective times confirmed in the Memory Library. Omit or pass an empty string for the current version.' },
     },
     output: {
       schema: {
@@ -383,10 +388,12 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       const policy = access(exec.agent?.session)
       const cwd = exec.agent?.session.header.cwd
       const now = Date.now()
-      const at = args.at === undefined ? undefined : parseMemoryInstant(args.at)
-      if (args.at !== undefined && (at === undefined || at > now)) throw new Error(memoryAtErrors['invalid-time'])
-      if (args.project !== undefined && args.scope !== 'cross_project') throw new Error('The project parameter requires scope cross_project.')
-      const grant = await readOnlySource(args.scope, exec.agent?.session, exec.signal, args.project)
+      const project = optionalString(args.project)
+      const atArg = optionalString(args.at)
+      const at = atArg === undefined ? undefined : parseMemoryInstant(atArg)
+      if (atArg !== undefined && (at === undefined || at > now)) throw new Error(memoryAtErrors['invalid-time'])
+      if (project !== undefined && args.scope !== 'cross_project') throw new Error('The project parameter requires scope cross_project.')
+      const grant = await readOnlySource(args.scope, exec.agent?.session, exec.signal, project)
       const requested = await (async () => {
         if (grant !== undefined) return store.readReference(grant.source, args.name)
         const explicit = parseExplicitScope(args.scope)
@@ -516,11 +523,11 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       query: { type: 'string', required: true, description: 'Terms, a short phrase, path, version, or error code to search for' },
       currentOnly: { type: 'boolean', description: 'Exclude superseded, disputed, disabled and expired records. Defaults to true for cross-project searches. Set false for deliberate historical or inactive lookups.' },
       eventOnly: { type: 'boolean', description: 'Search tracked occurrences only. Inactive entries are excluded by default.' },
-      occurredFrom: { type: 'string', description: 'Earliest occurrence date, inclusive (YYYY-MM-DD). Excludes undated records.' },
-      occurredThrough: { type: 'string', description: 'Latest occurrence date, inclusive (YYYY-MM-DD). Excludes undated records.' },
+      occurredFrom: { type: 'string', description: 'Earliest occurrence date, inclusive (YYYY-MM-DD). Excludes undated records. Omit or pass an empty string when not needed.' },
+      occurredThrough: { type: 'string', description: 'Latest occurrence date, inclusive (YYYY-MM-DD). Excludes undated records. Omit or pass an empty string when not needed.' },
       procedureOnly: { type: 'boolean', description: 'Return only human-reviewed reusable procedures. Use for recurring troubleshooting or migration tasks.' },
       scope: { type: 'string', enum: ['project', 'user', 'cross_project', 'worktree'], description: 'Default searches current project and user. cross_project returns up to five examples from other projects. worktree searches the linked worktree.' },
-      project: { type: 'string', description: 'Optional with scope cross_project. Limit the search to an exact workspace path, unique project name or known source project ID.' },
+      project: { type: 'string', description: 'Optional with scope cross_project. Limit the search to an exact workspace path, unique project name or known source project ID. Omit or pass an empty string when not needed; for the current project omit project.' },
     },
     output: {
       schema: {
@@ -564,8 +571,8 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       const cwd = session?.header.cwd
       const query = String(args.query ?? '').trim()
       if (query.length === 0) throw new Error('query must be a non-empty string')
-      const from = args.occurredFrom
-      const through = args.occurredThrough
+      const from = optionalString(args.occurredFrom)
+      const through = optionalString(args.occurredThrough)
       if ((from !== undefined && !isEventDate(from)) || (through !== undefined && !isEventDate(through))
         || (from !== undefined && through !== undefined && from > through)) {
         throw new Error('Use an ascending inclusive date range in YYYY-MM-DD form.')
@@ -573,13 +580,14 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
       const dated = from !== undefined || through !== undefined
       const events = args.eventOnly === true || dated
       const crossProject = args.scope === 'cross_project'
-      if (args.project !== undefined && !crossProject) throw new Error('The project parameter requires scope cross_project.')
+      const project = optionalString(args.project)
+      if (project !== undefined && !crossProject) throw new Error('The project parameter requires scope cross_project.')
       if (crossProject) {
         requireCrossProjectAccess(session)
         if (query.length > LIBRARY_QUERY_LIMIT) throw new Error(`Use a cross-project query of at most ${LIBRARY_QUERY_LIMIT} characters.`)
       }
       const grant = crossProject ? undefined : await readOnlySource(args.scope, session, exec.signal)
-      const sources = crossProject ? await crossProjectSources(store, requireCwd(cwd), args.project, exec.signal) : []
+      const sources = crossProject ? await crossProjectSources(store, requireCwd(cwd), project, exec.signal) : []
       const all = crossProject ? await loadCrossProjectMemories(store, sources, exec.signal)
         : grant !== undefined ? await store.listReference(grant.source, exec.signal)
         : (await Promise.all(policy.scopes(parseExplicitScope(args.scope)).map(scope =>
