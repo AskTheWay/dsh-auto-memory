@@ -2,8 +2,6 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { expect, it, vi } from 'vitest'
 import { sanitizeCandidate } from '../src/consolidate.ts'
 import { trustedForExport } from '../src/export-agents.ts'
@@ -11,6 +9,7 @@ import { registerMemoryApi } from '../src/memory-api.ts'
 import { parseProcedure } from '../src/procedure.ts'
 import { MemoryStore } from '../src/store.ts'
 import { registerMemoryTools } from '../src/tools.ts'
+import { mountRuntime } from './helpers/runtime.ts'
 
 const steps = `## Preconditions
 Use the isolated development profile.
@@ -53,8 +52,7 @@ it('approves the exact reviewed text through Web and gates every Agent recall pa
   const ctx = new Context()
   const touch = vi.spyOn(store, 'touch')
   try {
-    await ctx.plugin(SystemPrompt, {})
-    await ctx.plugin(ToolRuntime, {})
+    await mountRuntime(ctx)
     registerMemoryTools(ctx, store, { enableUserScope: true, maxBytes: 16_384 })
     const routes = new Map<string, (request: Request) => Promise<Response>>()
     const hosted = { get: (service: string) => service === 'connection'

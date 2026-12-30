@@ -23,11 +23,11 @@ jobs:
         run: npm run build
       - name: Smoke-load the built entry
         run: node -e "import('./lib/index.js').then(m => { if (!m.apply || !m.inject) throw new Error('bad entry exports') ; console.log('entry ok:', Object.keys(m).join(', ')) })"
-      - name: Test the packed plugin with DSH 0.4
+      - name: Test the packed plugin with DSH 0.4.0-rc.2
         run: |
           fixture=$(mktemp -d)
           package=$(npm pack --ignore-scripts --silent --pack-destination "$fixture")
           cp tests/compat/dsh-0.4.mjs "$fixture/"
           cd "$fixture"
-          npm install --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.1 "./$package"
+          npm install --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2 "./$package"
           node --test dsh-0.4.mjs

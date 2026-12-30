@@ -2,13 +2,12 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { expect, it } from 'vitest'
 import { registerConsolidation, sanitizeCandidate, type RawCandidate } from '../src/consolidate.ts'
 import { MemoryStore } from '../src/store.ts'
 import { searchRecall } from '../src/recall.ts'
 import { registerMemoryTools } from '../src/tools.ts'
+import { mountRuntime } from './helpers/runtime.ts'
 
 it('固化独立事件并按日期召回，纠正同一事件且避免重复计数', async () => {
   const root = await fs.mkdtemp(join(tmpdir(), 'dsh-events-'))
@@ -53,8 +52,7 @@ it('固化独立事件并按日期召回，纠正同一事件且避免重复计�
     expect(saved).toHaveLength(2)
     const march = saved.find(row => row.occurredOn === '2026-03-05')!
     expect(prompt).toContain(march.name)
-    await runtime.plugin(SystemPrompt, {})
-    await runtime.plugin(ToolRuntime, {})
+    await mountRuntime(runtime)
     registerMemoryTools(runtime, store, { enableUserScope: false, maxBytes: 16_384 })
     const search = runtime.tools.get('memory_search')!
     const read = runtime.tools.get('memory_read')!

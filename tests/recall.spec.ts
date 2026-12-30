@@ -2,8 +2,6 @@ import { promises as fsp } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { describe, expect, it, vi } from 'vitest'
 import { searchRecall } from '../src/recall.ts'
 import { rankRecall } from '../src/recall-ranking.ts'
@@ -11,6 +9,7 @@ import { appendSearchExposure, readSearchExposure } from '../src/audit.ts'
 import { legacyProjectKey, MemoryStore, projectKey } from '../src/store.ts'
 import { registerMemoryTools } from '../src/tools.ts'
 import type { MemoryRecord } from '../src/types.ts'
+import { mountRuntime } from './helpers/runtime.ts'
 
 function record(name: string, body: string, fields: Partial<MemoryRecord> = {}): MemoryRecord {
   return { name, body, type: 'project', scope: 'project', description: '里程碑与操作记录', ...fields }
@@ -120,8 +119,7 @@ it('实际注册的搜索、读取和链接都将状态传给模型，同时维�
   const store = new MemoryStore(root)
   const touches = vi.spyOn(store, 'touch')
   try {
-    await ctx.plugin(SystemPrompt, {})
-    await ctx.plugin(ToolRuntime, {})
+    await mountRuntime(ctx)
     registerMemoryTools(ctx, store, { enableUserScope: true, maxBytes: 16_384 })
     const evidence = { sessionId: 'original-release', quote: 'Original decision: defer rollback.\nCheck logs first.' }
     await store.write(record('release', 'rollback is pending [[old-release]]', { status: 'disputed', disabled: true, evidence }), 'project', cwd)
@@ -189,8 +187,7 @@ it('直接跨项目召回，正文和历史沿来源项目解析，普通搜索�
   const pending: Array<Promise<void>> = []
   const touches = vi.spyOn(store, 'touch')
   try {
-    await ctx.plugin(SystemPrompt, {})
-    await ctx.plugin(ToolRuntime, {})
+    await mountRuntime(ctx)
     registerMemoryTools(ctx, store, { enableUserScope: true, maxBytes: 16_384 }, {
       sessionMode: session => session?.id === 'restricted' ? 'workspace' : 'default',
       onSearch: event => {
@@ -283,8 +280,7 @@ it('跨项目结果限制条数，优先已验证的同等相关项，并区分�
   const oldKey = legacyProjectKey(join(root, 'old'))
   const marker = 'orbit-rollback-dry-run'
   try {
-    await ctx.plugin(SystemPrompt, {})
-    await ctx.plugin(ToolRuntime, {})
+    await mountRuntime(ctx)
     registerMemoryTools(ctx, store, { enableUserScope: true, maxBytes: 16_384 })
     await store.write(record('same-name', marker + ' alpha', { status: 'verified' }), 'project', one)
     await store.write(record('same-name', marker + ' bravo', { status: 'candidate' }), 'project', two)
