@@ -78,6 +78,23 @@
     "node": "^22.19.0 || >=24.0.0"
   },
   "dsh": {
+      "dataDirsVersion": 2,
+      "dataDirs": [
+        {
+          "id": "dsh-auto-memory-store",
+          "root": "dshHome",
+          "path": "memory",
+          "role": "config",
+          "label": {
+            "zh": "可信记忆 Markdown 库",
+            "en": "Auto Memory Markdown store"
+          },
+          "exclude": [
+            "*.lock",
+            "*.tmp"
+          ]
+        }
+      ],
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
