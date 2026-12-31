@@ -26,7 +26,7 @@ export function recallState(record: RecallRecord, now: number): RecallState {
   }
 }
 
-export function recallNotes(state: RecallState): string {
+export function recallNotes(state: RecallState, supersededOn?: string): string {
   const notes: string[] = []
   if (state.event) notes.push(state.occurredOn ? 'EVENT ' + state.occurredOn : 'EVENT (exact date unknown)')
   if (state.status === 'candidate') notes.push('CANDIDATE (unverified)')
@@ -34,7 +34,8 @@ export function recallNotes(state: RecallState): string {
   if (state.status === 'disputed') notes.push('DISPUTED (confirm before relying on it)')
   if (state.status === 'superseded' || state.supersededBy !== undefined) {
     const successor = state.supersededBy === undefined ? '' : ` by ${JSON.stringify(state.supersededBy)}`
-    notes.push(`SUPERSEDED${successor} (historical)`)
+    const date = supersededOn ? ` on ${supersededOn}` : ''
+    notes.push(`SUPERSEDED${successor}${date} (historical)`)
   }
   if (state.expired === true) notes.push('EXPIRED (historical; re-confirm before relying on it)')
   if (state.disabled === true) notes.push('DISABLED (excluded from automatic injection)')

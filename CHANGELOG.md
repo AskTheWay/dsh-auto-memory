@@ -8,6 +8,10 @@ page (generated from this file at publish time).
 
 ## [Unreleased]
 
+### Changed
+
+- Show the UTC replacement date in `memory_read` and link directly to the successor from the Memory Library (#19). New replacements retain their date across edits. Older records use the last saved update date.
+
 ## [1.15.0] - 2026-12-29
 
 ### Added

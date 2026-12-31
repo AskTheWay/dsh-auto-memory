@@ -18,6 +18,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { MemoryStore } from './store.ts'
 import { normalizeName, memoryScore, DEFAULT_IMPORTANCE, detectSecrets, isCurrentMemory } from './store.ts'
 import { indexByteBudget } from './prompt.ts'
+import { supersessionDate } from './memory-history.ts'
 import { LIBRARY_QUERY_LIMIT, recallState, recallNotes, searchRecall } from './recall.ts'
 import { availableForRecall } from './procedure.ts'
 import type { SearchExposure } from './audit.ts'
@@ -300,6 +301,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
           project: { type: 'string', description: 'Source project ID for a cross-project example' },
           referenceProject: { type: 'string', description: 'Identity of the read-only source project' },
           ...recallFields,
+          supersededOn: { type: 'string', description: 'UTC date of replacement, when known' },
           evidence: {
             type: 'object', additionalProperties: false,
             properties: {
@@ -383,7 +385,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
         const linked = linkedList.length === 0
           ? ''
           : `\n\nLinked memories:\n${linkedList.map(l => `- ${l.name}${recallNotes(l)} — ${l.description}`).join('\n')}`
-        const notes = (value.procedure ? ' [VERIFIED PROCEDURE — check its preconditions and verify the outcome]' : '') + recallNotes(value)
+        const notes = (value.procedure ? ' [VERIFIED PROCEDURE — check its preconditions and verify the outcome]' : '') + recallNotes(value, value.supersededOn)
         const evidence = value.evidence === undefined ? ''
           : `\n\nSaved source excerpt (session ${JSON.stringify(value.evidence.sessionId)}):\n${value.evidence.quote.split(/\r?\n/).map(line => '> ' + line).join('\n')}`
         const provenance = value.referenceProject === undefined ? '' : `\nreference project: ${JSON.stringify(value.referenceProject)}`
@@ -472,6 +474,7 @@ export function registerMemoryTools(ctx: Context, store: MemoryStore, config: { 
           })),
         } }),
         ...recallState(record, at ?? now),
+        ...(record.status === 'superseded' && record.supersededBy ? { supersededOn: supersessionDate(record) } : {}),
       }
     },
     isConcurrencySafe: () => true,

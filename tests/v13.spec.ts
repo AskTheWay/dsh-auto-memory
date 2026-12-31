@@ -122,6 +122,10 @@ describe('#19 演化谱系落盘与语义', () => {
     // 落盘往返
     const raw = await fsp.readFile(join(base, '_user', 'old.md'), 'utf8')
     expect(raw).toContain('supersededBy: new')
+    expect(raw).toContain(`supersededMs: ${old!.updatedMs}`)
+    await store.write({ name: 'old', description: 'd2', type: 'user', body: 'b2', pinned: true,
+      updatedMs: old!.updatedMs! + 86400000 }, 'user')
+    expect((await store.read('old', 'user'))?.supersededMs).toBe(old!.updatedMs)
   })
   it('离开 superseded 态清 supersededBy(链只活在被取代态)', async () => {
     await store.write({ name: 'old', description: 'd', type: 'user', body: 'b', status: 'superseded', supersededBy: 'new' }, 'user')

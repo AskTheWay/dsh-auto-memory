@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { MemoryFace } from './index.ts'
 import type { LibrarySearchHit } from '../recall.ts'
-import { buildMemoryHistory } from '../memory-history.ts'
+import { buildMemoryHistory, supersessionDate } from '../memory-history.ts'
 import { parseProcedure, PROCEDURE_SECTIONS } from '../procedure.ts'
 import { MemoryHistory } from './MemoryHistory.tsx'
 import { MemoryMarkdown } from './MemoryMarkdown.tsx'
@@ -93,6 +93,22 @@ function LibraryFilters({ t, count, disabled, onClear, children }: {
       <button type="button" className="dam-text-action" disabled={!count} onClick={onClear}>{t('clearFilters')}</button>
     </div>}
   </div>
+}
+
+export function SuccessorLink({ entry, t, disabled, onLocate }: {
+  entry: PanelEntry
+  t: Translate
+  disabled: boolean
+  onLocate: (memory: PanelMemory) => void
+}) {
+  const { memory, group } = entry
+  if (memory.status !== 'superseded' || !memory.supersededBy) return null
+  const successor = group.memories.find(item => item.name === memory.supersededBy && item.name !== memory.name)
+  if (!successor) return null
+  const date = supersessionDate(memory)
+  return <button type="button" className="dam-btn dam-history-button" disabled={disabled} onClick={() => onLocate(successor)}>
+    ⟳ {t('historyReplacedBy', { name: successor.name })}{date && ` (${date})`}
+  </button>
 }
 
 export function MemoryLibrary({ t, groups, workspaceCwd, revision, effectiveTimeEditing, active, busy, target, search, read, write, del, act, indexUsage, onImport, onEditing, onRefresh }: LibraryProps): ReactNode {
@@ -349,6 +365,17 @@ ${memory.name}`.toLowerCase().includes(needle)
     const outcome = requestDiscard({ editing: editing !== null, dirty, pending: pending === null ? null : pending.kind }, action.kind)
     if (outcome.pending !== null) { setPending(action); return }
     runOutcome(action, outcome)
+  }
+
+  const locateVersion = (memory: PanelMemory): void => {
+    if (!entry) return
+    setHistoryKey(null)
+    beforeSearch.current = null
+    setSearchProject(null)
+    setQuery('')
+    clearFilters()
+    setExpandedKey(entry.group.key)
+    choose(entry.group, memory)
   }
 
   const selectRecord = (group: PanelGroup, memory: PanelMemory): void => {
@@ -649,6 +676,7 @@ ${memory.name}`.toLowerCase().includes(needle)
           {editing !== null ? <MemoryEditor key={activeKey} t={t} memory={editing.entry.memory} body={editing.body}
             effectiveTimeEditing={effectiveTimeEditing} busy={busy || pending !== null || !active} onDirtyChange={setDirty}
             onCancel={requestPreview} onSave={async patch => { if (await update(patch, false)) { setJustSaved(true); finishEdit() } }} /> : <>
+            <SuccessorLink entry={entry} t={t} disabled={busy || pending !== null} onLocate={locateVersion} />
             <section className="dam-body-section" aria-label={t(entry.memory.procedure ? 'procedureLabel' : 'bodyField')}>
               {currentBody === null ? <p className="dam-note" role="status">{t('bodyLoading')}</p>
                 : 'failed' in currentBody ? <p className="dam-note">{t('bodyLoadFailed')}</p>
@@ -669,15 +697,7 @@ ${memory.name}`.toLowerCase().includes(needle)
                 onClick={() => { setShowDetail(true); setHistoryKey(activeKey) }}>{t('historyTitle')}</button>
               {historyKey !== null && historyKey === activeKey && <MemoryHistory t={t} anchor={entry.memory.name} history={history}
                 timeLookup={effectiveTimeEditing}
-                onClose={() => setHistoryKey(null)} onLocate={memory => {
-                  setHistoryKey(null)
-                  beforeSearch.current = null
-                  setSearchProject(null)
-                  setQuery('')
-                  clearFilters()
-                  setExpandedKey(entry.group.key)
-                  choose(entry.group, memory)
-                }} />}
+                onClose={() => setHistoryKey(null)} onLocate={locateVersion} />}
             </>}
 
             {(entry.memory.status === 'candidate' || entry.memory.status === 'disputed' || entry.memory.evidence !== undefined) && <section className="dam-evidence-box" data-state={entry.memory.status}>

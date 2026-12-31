@@ -238,11 +238,16 @@ it('直接跨项目召回，正文和历史沿来源项目解析，普通搜索�
       expect.objectContaining({ text: expect.stringContaining('guide [VERIFIED] (latest linked version)') }),
     ])
     const asOf = { name: 'guide', ...selected, at: '2024-04-02T09:00+08:00' }
-    const old = await read.execute(asOf, execution('owner'))
+    const old = await read.execute(asOf, execution('owner')) as Parameters<typeof read.output.render>[1]
     expect(old).toMatchObject({ name: 'obsolete-guide', body: 'old worktree instructions', evidence: previousEvidence, status: 'superseded',
       linked: [], asOf: { at: '2024-04-02T01:00:00.000Z', validFromMs: previousStart, validUntilMs: previousExpiry },
     })
     expect(old).not.toHaveProperty('expired')
+    const archived = await store.read('obsolete-guide', 'project', a)
+    const date = new Date(archived!.updatedMs!).toISOString().slice(0, 10)
+    expect(read.output.render(asOf, old)).toEqual([
+      expect.objectContaining({ text: expect.stringContaining(`SUPERSEDED by "guide" on ${date}`) }),
+    ])
     await expect(read.execute({ ...asOf, scope: 'project' }, execution('owner'))).rejects.toThrow('requires scope cross_project')
     await expect(read.execute({ name: 'guide', scope: 'project', at: '2024-04-02T09:00+08:00' }, execution('owner'))).rejects.toThrow('No saved version')
     await expect(read.execute({ name: 'guide', scope: 'project', at: '2024-04-04T09:00+08:00' }, execution('owner')))
