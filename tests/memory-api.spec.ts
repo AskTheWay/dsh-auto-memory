@@ -10,13 +10,14 @@ import { promises as fsp } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
-import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { MemoryStore, legacyProjectKey, projectKey, serializeMemory } from '../src/store.ts'
 import { registerMemoryApi } from '../src/memory-api.ts'
 import { appendAudit } from '../src/audit.ts'
 import { libraryFingerprint, PROPOSALS_FILENAME, type ProposalsFile } from '../src/dream.ts'
 import { SessionMemoryModes } from '../src/session-memory.ts'
 import type { ConsolidationHandle } from '../src/consolidate.ts'
+import { testSession } from './helpers/session.ts'
 
 const BASE = '/api/auto-memory'
 const CWD = 'D:\\api-proj'
@@ -137,7 +138,7 @@ it('管理页拒绝含糊的项目、未知目录和越界目标', async () => {
 it('会话模式仅可在第一次运行前保存', async () => {
   const cwd = join(base, 'work')
   const id = 'blank-session' as SessionId
-  const session = Session.create(id, [], { id, cwd, version: SESSION_FORMAT_VERSION, createdAt: 1, isSeeded: false })
+  const session = testSession(id, { cwd })
   const live = new Map([[id, session]])
   const modes = new SessionMemoryModes(join(base, 'memory-root'), key => live.get(key))
   mount(home, 0, live, modes)

@@ -2,12 +2,11 @@ import { promises as fsp } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
 import { MemoryStore, projectKey } from '../src/store.ts'
 import { registerMemoryTools } from '../src/tools.ts'
 import type { MemoryRecord } from '../src/types.ts'
+import { mountRuntime } from './helpers/runtime.ts'
 
 let root: string
 let cwd: string
@@ -28,8 +27,7 @@ beforeEach(async () => {
   other = join(root, 'other-project')
   store = new MemoryStore(join(root, 'memory'))
   ctx = new Context()
-  await ctx.plugin(SystemPrompt, {})
-  await ctx.plugin(ToolRuntime, {})
+  await mountRuntime(ctx)
   touches = vi.spyOn(store, 'touch')
   registerMemoryTools(ctx, store, { enableUserScope: true, maxBytes: 16_384 })
   exec = { agent: { session: { id: 's1', header: { cwd } } } } as unknown as Exec

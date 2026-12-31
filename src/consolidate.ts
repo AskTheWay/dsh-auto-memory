@@ -26,6 +26,7 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type { MemoryStore } from './store.ts'
 import { normalizeName, asMemoryType, DEFAULT_IMPORTANCE } from './store.ts'
@@ -53,7 +54,7 @@ declare module '@deepseek-ai/dsh-agent' {
 // 本插件按官方 merge-extensible 惯例声明自己的 kind(session-format-v3-to-v4 的迁移
 // 说明与 docs/api-reports.md 都以此为准;tool-skill 的 'skill-catalog'、
 // dsh-skill 的 'skill-invocation' 同理)。
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'dsh-auto-memory': { kind: 'dsh-auto-memory' }
   }

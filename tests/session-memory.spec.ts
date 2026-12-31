@@ -2,18 +2,17 @@ import { promises as fsp } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { expect, it } from 'vitest'
 import { Config, apply, inject } from '../src/index.ts'
 import { SessionMemoryModes } from '../src/session-memory.ts'
 import { MemoryStore } from '../src/store.ts'
+import { testSession as createSession } from './helpers/session.ts'
+import { mountRuntime } from './helpers/runtime.ts'
 
 function session(id: string, cwd: string, parentSession?: SessionId): Session {
-  return Session.create(id as SessionId, [], { id: id as SessionId, version: SESSION_FORMAT_VERSION, cwd, createdAt: 1, isSeeded: false,
-    ...(parentSession === undefined ? {} : { parentSession, origin: 'subagent', delegationDepth: 1 }),
-  })
+  return createSession(id, { cwd, parentSession })
 }
 
 it('persists only the selected session, locks after the first turn, and restores inherited child modes', async () => {
@@ -59,20 +58,15 @@ it('uses the saved mode on the first actual prompt and tool admission, and rejec
     const store = new MemoryStore(root)
     await store.write({ name: 'private-setting', type: 'user', description: 'private marker', body: 'internal preference' }, 'user')
     await store.write({ name: 'local-setting', type: 'project', description: 'local marker', body: 'worktree settings [[private-setting]]' }, 'project', cwd)
-    await ctx.plugin(SystemPrompt, {})
-    await ctx.plugin(ToolRuntime, {})
-    ctx.tools.setExecutor({ describe: () => ({ schemas: [], knownNames: [] }) } as never)
+    await mountRuntime(ctx)
     await ctx.plugin({ apply, inject }, Config({ memoryDir: root } as Config))
-    const agent = (session: Session) => ({ session }) as Parameters<typeof ctx.tools.resolve>[0]['agent']
+    const agent = (session: Session) => ({ session }) as unknown as Agent
     const admission = async (session: Session) => {
-      const scope = agent(session)
-      const capabilities = await ctx.tools.resolve({ agent: scope,
-        modelSelection: { provider: 'mock', model: 'mock' }, signal: new AbortController().signal })
-      try { return ctx.tools.schemas(scope, capabilities).map(tool => tool.name).filter(name => name.startsWith('memory_')) }
-      finally { capabilities.dispose() }
+      return ctx.tools.getAll(agent(session)).map(tool => tool.name).filter(name => name.startsWith('memory_'))
     }
     const prompt = async (session: Session) => {
-      const result = await ctx.systemPrompt.assemble({ agent: agent(session) })
+      const scope = agent(session)
+      const result = await ctx.systemPrompt.assemble({ agent: scope, scope })
       return result.sections.find(section => section.name === 'memory:index')?.text
     }
     expect(await prompt(off)).toBe('')

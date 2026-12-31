@@ -8,6 +8,12 @@ page (generated from this file at publish time).
 
 ## [Unreleased]
 
+### Fixed
+
+- Support DSH 0.4.0-rc.2 by widening the 0.4 peer range and declaring the supported host versions in `engines.dsh`.
+- Move the `MessageSourceMap` augmentation to `@deepseek-ai/dsh-llm/types`, as required by DSH 0.4, and validate types against DSH 0.4.0-rc.2 development dependencies.
+- Test the packed plugin against DSH 0.4.0-rc.2 in CI.
+
 ## [1.15.0] - 2026-12-29
 
 ### Added

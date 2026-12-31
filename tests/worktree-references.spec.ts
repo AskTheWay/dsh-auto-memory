@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { mountRuntime } from './helpers/runtime.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { registerMemoryApi } from '../src/memory-api.ts'
 import { MemoryStore, projectKey } from '../src/store.ts'
@@ -101,14 +100,15 @@ it('links via the host handler and isolates normal search, workspace mode and wr
     expect(await (await route(new Request(url))).json()).toMatchObject({ canLink: true, active: true, source: projectKey(sender) })
 
     await store.write({ name: 'linked', type: 'reference', description: 'shared proof', body: 'source only' }, 'project', sender)
-    await ctx.plugin(SystemPrompt, {})
-    await ctx.plugin(ToolRuntime, {})
+    await mountRuntime(ctx)
     const onSearch = vi.fn(async () => {})
     registerMemoryTools(ctx, store, { enableUserScope: true, maxBytes: 16000 }, {
       worktrees: new WorktreeReferences(memoryRoot), onSearch, sessionMode: () => mode,
     })
+    const tools = new Map(['memory_search', 'memory_read', 'memory_delete']
+      .map(name => [name, ctx.tools.get(name)!]))
     const call = (name: string, args: unknown) => {
-      const tool = ctx.tools.get(name)!
+      const tool = tools.get(name)!
       const execution = { agent: { session: { ...session, id: 'later-session-in-the-same-workspace' } } } as Parameters<typeof tool.execute>[1]
       return tool.execute(args, execution)
     }
